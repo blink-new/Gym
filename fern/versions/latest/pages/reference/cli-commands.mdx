@@ -1335,6 +1335,8 @@ See [Compare Results](/main/evaluation/compare-results) for the evaluation workf
 
 The command also reads each rollouts JSONL for the task digests its results record (`_ng_digest`, beside `_ng_task_id`), and warns when one task ID has different digests on the two sides. It never refuses the comparison for it.
 
+It also reads each run's `<stem>_provenance.json` and warns when the runs used different models besides the policy model, such as a judge or a user simulator. A run without readable provenance gets a note that its models could not be checked.
+
 | Option | Description |
 | --- | --- |
 | `--baseline PATH` | Baseline run's rollouts JSONL. Its `*_aggregate_metrics.json` sibling is what gets read for the metrics. |

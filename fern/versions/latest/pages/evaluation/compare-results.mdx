@@ -54,8 +54,8 @@ The command prints key metrics and writes:
 
 | File | Contents |
 |---|---|
-| `compare_report.md` | Key metrics, other metrics, and task-level sample flips. |
-| `compare_report.json` | Metric values, delta interval endpoints, and task-level results for further analysis. |
+| `compare_report.md` | Key metrics, other metrics, task-level sample flips, and the run's warnings and notes. |
+| `compare_report.json` | Metric values, delta interval endpoints, task-level results for further analysis, and the run's `warnings` and `notes`. |
 
 The JSON report records the selected delta confidence level in the top-level `confidence_level` field, for example `0.90`.
 
@@ -103,7 +103,7 @@ A delta CI requires `mean_across_repeats/<metric>` on both sides after loading a
 The sample-flips table helps locate changed tasks. For binary rewards, a task passes when its mean reward over repeats is greater than `0.5`; exactly `0.5` is a tie. A flip describes the observed outcomes and does not by itself establish a model regression or improvement.
 
 <Warning>
-Check that both runs completed the intended tasks before interpreting the intervals. Comparison warns about incomplete or unequal task coverage across repeats but can still display a CI. Missing tasks can mix a change in task difficulty with a change in model quality. For a dataset that declares a `taskset`, comparison also warns when one task ID names different task content in the two runs (its `_ng_digest` differs): a task was edited, for example its answer fixed, or a file whose rows have no ID of their own was reordered. It counts those tasks and names a few, and still compares the runs. Runs collected before results recorded `_ng_digest` are not checked, and the command does not verify the verifier configuration. Use [Rollout Health Checks](/main/evaluation/rollout-health) and the collection completion summary to inspect the evidence.
+Check that both runs completed the intended tasks before interpreting the intervals. Comparison warns about incomplete or unequal task coverage across repeats but can still display a CI. Missing tasks can mix a change in task difficulty with a change in model quality. For a dataset that declares a `taskset`, comparison also warns when one task ID names different task content in the two runs (its `_ng_digest` differs): a task was edited, for example its answer fixed, or a file whose rows have no ID of their own was reordered. It counts those tasks and names a few, and still compares the runs. Runs collected before results recorded `_ng_digest` are not checked. A judge or a user simulator is a setting of the run, not of its taskset, so comparison also warns when the runs used different models besides the policy model, naming each model server and its model on both sides. It reads them from each run's `<stem>_provenance.json` and leaves out the policy model's settings: those of the model server the results name as the agent's policy (`ng_policy_model_server`, else `policy_model`), `policy_model_name`, the agent's own model settings, and any setting outside a model server that repeats the policy model's name. When a run has no provenance file, or its provenance is `unavailable`, the report's Notes say the models could not be checked. The command does not verify the verifier configuration. Use [Rollout Health Checks](/main/evaluation/rollout-health) and the collection completion summary to inspect the evidence.
 </Warning>
 
 ## Interpretation of the Confidence Interval

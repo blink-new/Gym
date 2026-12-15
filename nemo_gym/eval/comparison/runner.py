@@ -33,6 +33,7 @@ from nemo_gym.eval.comparison.loading import (
 )
 from nemo_gym.eval.comparison.pooling import pool_loaded_runs
 from nemo_gym.eval.comparison.report import write_reports
+from nemo_gym.eval.comparison.run_models import different_models_check, read_side_models
 from nemo_gym.eval.comparison.schema import ComparisonConfig, ComparisonResult
 from nemo_gym.eval.comparison.task_digests import changed_tasks_warning, read_task_digests
 from nemo_gym.package_info import __version__
@@ -129,8 +130,11 @@ def build_comparison_result(config: ComparisonConfig, command: str) -> Compariso
         if candidate_pooled
         else candidate_files
     )
-    # A task ID that names other content in a candidate than in the baseline compares two tasks; say so, never refuse.
+    # A task ID that names other content in a candidate than in the baseline compares two tasks, and a judge or user
+    # simulator that differs changes the score without the policy: say so, never refuse.
     baseline_digests = read_task_digests(baseline_files)
+    baseline_models = read_side_models(baseline_files)
+    notes: list[str] = []
     candidate_sides = [candidate_files] if candidate_pooled else [[source] for source in candidate_files]
     for side, summary in zip(candidate_sides, candidate_summaries, strict=True):
         warning = changed_tasks_warning(
@@ -141,6 +145,16 @@ def build_comparison_result(config: ComparisonConfig, command: str) -> Compariso
         )
         if warning is not None:
             warnings.append(warning)
+        warning, note = different_models_check(
+            baseline_models,
+            read_side_models(side),
+            baseline_label=baseline_summary.label,
+            candidate_label=summary.label,
+        )
+        if warning is not None:
+            warnings.append(warning)
+        if note is not None:
+            notes.append(note)
     return ComparisonResult(
         generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         nemo_gym_version=__version__,
@@ -150,9 +164,10 @@ def build_comparison_result(config: ComparisonConfig, command: str) -> Compariso
         candidates=candidate_summaries,
         comparisons=comparisons,
         skipped_agents=skipped,
-        # Run-level warnings only. Per-comparison observations stay on their `AgentComparison.notes`
+        # Run-level warnings and notes only. Per-comparison observations stay on their `AgentComparison.notes`
         # so the report renders each one once, under the agent it applies to.
         warnings=warnings,
+        notes=notes,
     )
 
 
