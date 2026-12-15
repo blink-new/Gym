@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
 import re
 import warnings
@@ -10,11 +11,16 @@ import pytest
 from omegaconf import OmegaConf
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 
-from nemo_gym.config.global_config import TASK_ID_STAMP_KEY_NAME, TASKSET_STAMP_KEY_NAME, GlobalConfigDictParser
+from nemo_gym.config.global_config import (
+    TASK_DIGEST_KEY_NAME,
+    TASK_ID_STAMP_KEY_NAME,
+    TASKSET_STAMP_KEY_NAME,
+    GlobalConfigDictParser,
+)
 from nemo_gym.core.episode_types import EpisodeId
 from nemo_gym.data.dataset_preparation import TrainDataProcessor, TrainDataProcessorConfig
 from nemo_gym.data.task_data import TaskDataValidator
-from nemo_gym.data.task_materialization import TaskIdCheck, flat_row_task_id, materialize_task
+from nemo_gym.data.task_materialization import TaskIdCheck, flat_row_task_id, materialize_task, task_digest
 from nemo_gym.rollouts.rollout_collection import (
     RolloutCollectionConfig,
     RolloutCollectionHelper,
@@ -475,6 +481,49 @@ def test_prompt_config_is_applied_before_materialization(tmp_path):
     ]
 
 
+def _benchmark_rows(tmp_path, name, rows, template, *, routed):
+    prompt = tmp_path / f"{name}.yaml"
+    prompt.write_text(f"user: '{template}'\n")
+    dataset = {
+        "name": name,
+        "type": "benchmark",
+        "jsonl_fpath": _source(tmp_path / f"{name}.jsonl", rows),
+        "prepare_script": "prepare.py",
+        "prompt_config": str(prompt),
+        "taskset": "bench",
+    }
+    configs = GlobalConfigDictParser().filter_for_server_instance_configs(
+        OmegaConf.create(_resources_server("rs", [dataset]))
+    )
+    (path,) = TrainDataProcessor()._collate_samples_single_type(
+        "benchmark",
+        configs,
+        task_data_validation="off",
+        output_dir=tmp_path / name,
+        routed_tasksets={"bench"} if routed else (),
+    )
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_collation_records_each_tasks_digest_before_the_prompt_template(tmp_path):
+    """`_ng_digest` is the SHA-256 of the row's task fields as canonical JSON, answer key included. Collation takes it
+    before the prompt template, so one task under two templates keeps one digest, whether its rows stay flat or
+    become episode requests; fixing the answer changes it and keeps the task ID."""
+    row = {"instance_id": "i1", "question": "What is 2+2?", "expected_answer": "4"}
+    expected = hashlib.sha256(b'{"expected_answer":"4","instance_id":"i1","question":"What is 2+2?"}').hexdigest()
+
+    (brief,) = _benchmark_rows(tmp_path, "brief", [row], "Q: {question}", routed=True)
+    (verbose,) = _benchmark_rows(tmp_path, "verbose", [row], "Answer briefly. {question}", routed=False)
+
+    assert brief["task_input"]["responses_create_params"] != verbose["responses_create_params"]
+    assert brief[TASK_DIGEST_KEY_NAME] == verbose[TASK_DIGEST_KEY_NAME] == expected
+    # It rides beside the episode request's identity, not in the task input its environment reads.
+    assert TASK_DIGEST_KEY_NAME not in brief["task_input"]
+    (fixed,) = _benchmark_rows(tmp_path, "fixed", [row | {"expected_answer": "four"}], "Q: {question}", routed=True)
+    assert fixed["task_id"] == brief["task_id"]
+    assert fixed[TASK_DIGEST_KEY_NAME] != expected
+
+
 def test_flat_and_taskset_declarations_share_metrics_sidecar(tmp_path):
     source = tmp_path / "source.jsonl"
     source.write_text(json.dumps({"responses_create_params": {"input": "x"}}) + "\n")
@@ -539,6 +588,7 @@ def test_a_taskset_without_a_route_only_names_the_tasks(tmp_path, dataset_type):
             "task_source": "resources",
             TASKSET_STAMP_KEY_NAME: "aime24",
             TASK_ID_STAMP_KEY_NAME: {"taskset": "aime24", "task_id": task_id},
+            TASK_DIGEST_KEY_NAME: task_digest(row),
         }
         for row, task_id in zip(rows, ("a", "1"))
     ]
@@ -638,7 +688,17 @@ def test_custom_task_collation_metrics_validation_and_dispatch(tmp_path):
         "example", configs, task_data_validation="error", output_dir=tmp_path / "prepared", routed_tasksets={"custom"}
     )
     prepared = [json.loads(line) for line in path.read_text().splitlines()]
-    assert prepared == [{"task_id": {"taskset": "custom", "task_id": "0"}, "task_input": row}] * 2
+    assert (
+        prepared
+        == [
+            {
+                "task_id": {"taskset": "custom", "task_id": "0"},
+                "task_input": row,
+                TASK_DIGEST_KEY_NAME: task_digest(row),
+            }
+        ]
+        * 2
+    )
     validator = TaskDataValidator("external_custom", TypeAdapter(CustomTaskInput), str(path))
     validator.validate_row(0, prepared[0])
     assert validator.report.clean

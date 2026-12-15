@@ -87,6 +87,7 @@ from nemo_gym.config.global_config import (
     ROLLOUT_ID_KEY_NAME,
     ROLLOUT_INDEX_KEY_NAME,
     SKILLS_REF_KEY_NAME,
+    TASK_DIGEST_KEY_NAME,
     TASK_ID_STAMP_KEY_NAME,
     TASK_INDEX_KEY_NAME,
     TASK_SOURCE_KEY_NAME,
@@ -392,7 +393,8 @@ NG_TASK_ID_KEY = TASK_ID_STAMP_KEY_NAME
 # nemo_gym.data.tasks.harbor.digest's DIGEST_KEY and DATASET_DIGEST_KEY, which this module does not import).
 # The collector copies only these from a row onto its record: task_data is dataset-controlled, and any
 # other `_ng_*` key there (`_ng_no_persist`, `_ng_failure_class`, ...) would steer the collector.
-NG_DIGEST_KEY = "_ng_digest"
+# Collation also stamps the task digest on a row of a taskset itself, which the collector copies too.
+NG_DIGEST_KEY = TASK_DIGEST_KEY_NAME
 NG_DATASET_DIGEST_KEY = "_ng_dataset_digest"
 PROVENANCE_KEYS = (NG_DIGEST_KEY, NG_DATASET_DIGEST_KEY)
 _NO_RESULT_FAILURE_CLASSES = frozenset(
@@ -1262,6 +1264,10 @@ def _stamp_collector_fields(completed: "_CompletedRollout", result: dict[str, An
             task_id = _record_task_id(row)
             if task_id is not None:
                 result[NG_TASK_ID_KEY] = {"taskset": taskset, "task_id": task_id}
+        # Beside it, the digest of the task's content collation recorded on the row, so a reader can tell when one
+        # task ID names other content in another run. A Harbor row's comes from its task_data instead.
+        if NG_DIGEST_KEY in row:
+            result[NG_DIGEST_KEY] = row[NG_DIGEST_KEY]
 
 
 def _record_task_id(row: Mapping[str, Any]) -> str | None:

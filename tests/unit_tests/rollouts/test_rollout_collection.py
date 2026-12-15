@@ -78,6 +78,7 @@ from nemo_gym.config.global_config import (
     ROLLOUT_ID_KEY_NAME,
     ROLLOUT_INDEX_KEY_NAME,
     SKIP_TOKEN_CAPTURE_KEY_NAME,
+    TASK_DIGEST_KEY_NAME,
     TASK_INDEX_KEY_NAME,
     TASK_SOURCE_KEY_NAME,
     TASKSET_STAMP_KEY_NAME,
@@ -15033,12 +15034,13 @@ class TestEnvironmentServerRouting:
         """Both the result and the failures-file row of a flat row whose dataset declares a taskset name its task.
 
         The task is named as an episode result names it, ``{taskset, task_id}``: the row's own ID, else its task index.
-        An ``_ng_task_id`` the agent echoes is dropped with the other collector keys and cannot replace it.
+        Beside it, each carries the digest of the task's content collation recorded on the row. An ``_ng_task_id`` or
+        ``_ng_digest`` the agent echoes is dropped with the other collector keys and cannot replace them.
         """
         input_jsonl_fpath = tmp_path / "input.jsonl"
         rows = [
-            {"responses_create_params": {"input": "solve 1"}, "problem_id": "p-1"},
-            {"responses_create_params": {"input": "solve 2"}},
+            {"responses_create_params": {"input": "solve 1"}, "problem_id": "p-1", TASK_DIGEST_KEY_NAME: "a" * 64},
+            {"responses_create_params": {"input": "solve 2"}, TASK_DIGEST_KEY_NAME: "b" * 64},
         ]
         input_jsonl_fpath.write_bytes(
             b"".join(
@@ -15048,7 +15050,10 @@ class TestEnvironmentServerRouting:
             )
         )
         output_jsonl_fpath = tmp_path / "output.jsonl"
-        echoed = {nemo_gym.rollouts.rollout_collection.NG_TASK_ID_KEY: {"taskset": "echoed", "task_id": "echoed"}}
+        echoed = {
+            nemo_gym.rollouts.rollout_collection.NG_TASK_ID_KEY: {"taskset": "echoed", "task_id": "echoed"},
+            TASK_DIGEST_KEY_NAME: "echoed",
+        }
 
         async def post(server_name: str, url_path: str, json, **kwargs):
             if url_path == "/run":
@@ -15075,9 +15080,11 @@ class TestEnvironmentServerRouting:
         task_id = nemo_gym.rollouts.rollout_collection.NG_TASK_ID_KEY
         [record] = [orjson.loads(line) for line in output_jsonl_fpath.read_bytes().splitlines()]
         assert record[task_id] == {"taskset": "aime24", "task_id": "p-1"}
+        assert record[TASK_DIGEST_KEY_NAME] == "a" * 64
         failures = [orjson.loads(line) for line in _failures_path_for(output_jsonl_fpath).read_bytes().splitlines()]
         assert failures and all(failure[NG_FAILURE_CLASS_KEY] is not None for failure in failures)
         assert [failure[task_id] for failure in failures] == [{"taskset": "aime24", "task_id": "1"}] * len(failures)
+        assert [failure[TASK_DIGEST_KEY_NAME] for failure in failures] == ["b" * 64] * len(failures)
 
     def test_every_record_names_its_taskset_under_one_key(self) -> None:
         """An episode request's record copies `task_id.taskset`; a row with no taskset gets no name."""

@@ -1333,9 +1333,11 @@ The report contains a table of point-estimate metrics (the change, plus each sid
 
 See [Compare Results](/main/evaluation/compare-results) for the evaluation workflow and interpretation of the confidence interval.
 
+The command also reads each rollouts JSONL for the task digests its results record (`_ng_digest`, beside `_ng_task_id`), and warns when one task ID has different digests on the two sides. It never refuses the comparison for it.
+
 | Option | Description |
 | --- | --- |
-| `--baseline PATH` | Baseline run's rollouts JSONL. Its `*_aggregate_metrics.json` sibling is what gets read. |
+| `--baseline PATH` | Baseline run's rollouts JSONL. Its `*_aggregate_metrics.json` sibling is what gets read for the metrics. |
 | `--candidates PATH[,PATH...]` | Candidate run's rollouts JSONL. Comma-separated; one candidate is supported today. |
 | `--baseline-runs PATH[,PATH...]` | Pool independent baseline runs into one repeat sample. Use instead of `--baseline`. |
 | `--candidate-runs PATH[,PATH...]` | Pool independent candidate runs into one repeat sample. Use instead of `--candidates`. |

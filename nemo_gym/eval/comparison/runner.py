@@ -34,6 +34,7 @@ from nemo_gym.eval.comparison.loading import (
 from nemo_gym.eval.comparison.pooling import pool_loaded_runs
 from nemo_gym.eval.comparison.report import write_reports
 from nemo_gym.eval.comparison.schema import ComparisonConfig, ComparisonResult
+from nemo_gym.eval.comparison.task_digests import changed_tasks_warning, read_task_digests
 from nemo_gym.package_info import __version__
 
 
@@ -128,6 +129,18 @@ def build_comparison_result(config: ComparisonConfig, command: str) -> Compariso
         if candidate_pooled
         else candidate_files
     )
+    # A task ID that names other content in a candidate than in the baseline compares two tasks; say so, never refuse.
+    baseline_digests = read_task_digests(baseline_files)
+    candidate_sides = [candidate_files] if candidate_pooled else [[source] for source in candidate_files]
+    for side, summary in zip(candidate_sides, candidate_summaries, strict=True):
+        warning = changed_tasks_warning(
+            baseline_digests,
+            read_task_digests(side),
+            baseline_label=baseline_summary.label,
+            candidate_label=summary.label,
+        )
+        if warning is not None:
+            warnings.append(warning)
     return ComparisonResult(
         generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         nemo_gym_version=__version__,
