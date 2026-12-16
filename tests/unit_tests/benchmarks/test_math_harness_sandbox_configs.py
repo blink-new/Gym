@@ -13,6 +13,10 @@ import pytest
 from omegaconf import DictConfig, OmegaConf
 
 import nemo_gym.cli.main as cli_main
+from environment_servers.single_agent_turn.app import (
+    SingleAgentTurnEnvironmentServer,
+    SingleAgentTurnEnvironmentServerConfig,
+)
 from environment_servers.single_agent_turn_legacy.app import (
     SingleAgentTurnLegacyEnvironmentServer,
     SingleAgentTurnLegacyEnvironmentServerConfig,
@@ -94,38 +98,100 @@ def test_apex_keeps_the_agent_owned_science_image_and_allocates_an_offline_grade
     assert agent.datasets[0].num_repeats == 16
 
 
+# Servers that grade in a sandbox the Environment Server lends them, so a documented command that starts one must also
+# load a sandbox provider.
+_SANDBOX_GRADED = (
+    "math_with_judge",
+    "math_with_autograder",
+    "physics_judge",
+    "polymath",
+    "ugphysics_judge",
+    "math_tool_rewards",
+    "code_gen",
+)
+_SERVERS = {
+    "single_agent_turn": (SingleAgentTurnEnvironmentServer, SingleAgentTurnEnvironmentServerConfig),
+    "single_agent_turn_legacy": (SingleAgentTurnLegacyEnvironmentServer, SingleAgentTurnLegacyEnvironmentServerConfig),
+}
+
+
+def _starts_a_sandbox_graded_server(command: str) -> bool:
+    if not command.startswith("gym env start") and not (
+        command.startswith("gym eval run") and "--no-serve" not in command
+    ):
+        return False
+    tokens = shlex.split(command)
+    for flag, value in zip(tokens, tokens[1:]):
+        if flag == "--resources-server" and value.split("/")[0] in _SANDBOX_GRADED:
+            return True
+        config = {
+            "--benchmark": Path("benchmarks", value, "config.yaml"),
+            "--environment": Path("environments", value, "config.yaml"),
+            "--config": Path(value),
+        }.get(flag)
+        if config is not None and config.is_file() and any(name in config.read_text() for name in _SANDBOX_GRADED):
+            return True
+    return False
+
+
+def _documented_start_commands() -> list:
+    readmes = sorted(
+        path
+        for root in ("benchmarks", "environments", "resources_servers")
+        for path in Path(root).rglob("README.md")
+        if ".venv" not in path.parts
+    )
+    commands = []
+    for readme in readmes:
+        for block in re.findall(r"```[a-zA-Z]*\n(.*?)```", readme.read_text(), flags=re.DOTALL):
+            for line in block.replace("\\\n", " ").splitlines():
+                command = line.split(" #")[0].strip()
+                if _starts_a_sandbox_graded_server(command):
+                    commands.append(pytest.param(command, id=f"{readme.parent}-{len(commands)}"))
+    return commands
+
+
 @pytest.mark.skipif(shutil.which("docker") is None, reason="provider startup requires the Docker CLI")
-@pytest.mark.parametrize("flavor", ["orchestrator", "parallel_thinking", "reflection", "rewoo"])
-def test_langgraph_readme_starts_with_a_working_verifier_provider(
-    flavor: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("command", _documented_start_commands())
+def test_a_documented_start_command_loads_the_provider_its_sandboxes_need(
+    command: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    environment = f"langgraph_{flavor}_math"
-    readme = Path("environments", environment, "README.md").read_text()
-    (command,) = re.findall(r"```bash\n(gym env start\b.*?)\n```", readme, flags=re.DOTALL)
-    monkeypatch.setattr(sys, "argv", shlex.split(command.replace("\\\n", " ")))
+    for variable in ("OPENSANDBOX_API_KEY", "MATH_HARNESS_SANDBOX_IMAGE", "CODE_GEN_SANDBOX_IMAGE"):
+        monkeypatch.setenv(variable, "test-only")
+    monkeypatch.setattr(sys, "argv", shlex.split(command))
     with patch.object(cli_main, "dispatch") as dispatch:
         cli_main.main()
-    target, overrides = dispatch.call_args.args
-    assert target == "nemo_gym.cli.env:run"
+    _, overrides = dispatch.call_args.args
 
     config = GlobalConfigDictParser().parse(
         GlobalConfigDictParserConfig(
             initial_global_config_dict=OmegaConf.merge(
                 {"policy_base_url": "http://policy.invalid/v1", "policy_api_key": "test", "policy_model_name": "test"},
-                OmegaConf.from_dotlist([option.removeprefix("+") for option in overrides]),
+                OmegaConf.from_dotlist([option.lstrip("+") for option in overrides]),
             ),
             skip_load_from_cli=True,
             skip_load_from_dotenv=True,
             offline=True,
         )
     )
-    name = f"{environment}_environment_server"
-    block = config[name].environment_servers.single_agent_turn_legacy
-    server = SingleAgentTurnLegacyEnvironmentServer(
-        config=SingleAgentTurnLegacyEnvironmentServerConfig(name=name, **block),
-        server_client=ServerClient(
-            head_server_config=BaseServerConfig(host="localhost", port=1), global_config_dict=config
-        ),
-    )
-    assert server.config.verifier_sandbox is not None
-    server.check_sandbox_provider()
+    for name, block in config.items():
+        if not isinstance(block, DictConfig) or "environment_servers" not in block:
+            continue
+        for kind, settings in block.environment_servers.items():
+            if kind not in _SERVERS:
+                continue
+            if settings.get("verifier_sandbox"):
+                server_class, config_class = _SERVERS[kind]
+                server = server_class(
+                    config=config_class(name=name, **settings),
+                    server_client=ServerClient(
+                        head_server_config=BaseServerConfig(host="localhost", port=1), global_config_dict=config
+                    ),
+                )
+                # The startup check: it refuses a grader's placement whose provider the config does not define.
+                server.check_sandbox_provider()
+            elif settings.get("sandbox_config"):
+                # An agent's placement also needs a reachable model host, which only a running server has.
+                assert settings.sandbox_provider in config, (
+                    f"{name} names undefined provider {settings.sandbox_provider}"
+                )
