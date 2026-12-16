@@ -13,7 +13,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import anyio
-from aiohttp import ClientResponseError
+from aiohttp import ClientResponse, ClientResponseError
 from fastapi import HTTPException
 from pydantic import Field
 
@@ -84,7 +84,7 @@ async def delegated_verify_body(
             LOGGER.warning("The delegated verifier sandbox %s could not be stopped", key, exc_info=True)
 
 
-async def raise_for_delegated_verify(response: Any, *, grader: str) -> None:
+async def raise_for_delegated_verify(response: ClientResponse, *, grader: str) -> None:
     """Raise for a downstream grader's failed ``/verify`` reply.
 
     A refusal that every retry repeats, a 4xx other than 408, 425 and 429, such as a runtime the grader's image cannot
@@ -96,12 +96,15 @@ async def raise_for_delegated_verify(response: Any, *, grader: str) -> None:
     except ClientResponseError as error:
         if is_retryable_dependency_status(error.status):
             raise
+        content = getattr(error, "response_content", None) or b""
         try:
-            reason = json.loads(getattr(error, "response_content", None) or b"")["detail"]
+            reason = json.loads(content)["detail"]
         except (ValueError, KeyError, TypeError):
-            reason = error.message
+            reason = content.decode(errors="replace").strip() or error.message
         if not isinstance(reason, str):
             reason = json.dumps(reason)
+        # Bounded like an episode's failure reason, which the caller derives from it.
+        reason = reason[:2000]
         raise HTTPException(error.status, f"the downstream grader {grader!r} refused the request: {reason}") from error
 
 

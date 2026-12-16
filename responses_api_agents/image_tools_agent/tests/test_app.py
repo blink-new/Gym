@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import ClientResponseError
-from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from PIL import Image
 from starlette.responses import Response
 
@@ -363,8 +363,7 @@ async def test_image_tools_agent_sums_usage_and_details_across_calls(
     assert result.usage.model_dump(mode="json") == expected
 
 
-@pytest.mark.asyncio
-async def test_a_verifier_refusal_fails_the_run_and_stops_the_delegated_sandbox(
+def test_a_verifier_refusal_fails_the_run_and_stops_the_delegated_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = ImageToolsAgentConfig(
@@ -405,15 +404,14 @@ async def test_a_verifier_refusal_fails_the_run_and_stops_the_delegated_sandbox(
     refusal = ClientResponseError(request_info=MagicMock(), history=(), status=422, message="Unprocessable")
     refusal.response_content = b'{"detail": "The verifier image cannot run the check\'s runtime"}'
     monkeypatch.setattr(sandbox_lending, "raise_for_status", AsyncMock(side_effect=refusal))
-    body = ImageToolsAgentRunRequest.model_validate(
-        {
-            "image_tools_base_agent_ref": {"type": "responses_api_agents", "name": "math_with_judge_simple_agent"},
-            "responses_create_params": {"input": [{"role": "user", "content": "What is 2 + 2?"}]},
-        }
-    )
+    body = {
+        "image_tools_base_agent_ref": {"type": "responses_api_agents", "name": "math_with_judge_simple_agent"},
+        "responses_create_params": {"input": [{"role": "user", "content": "What is 2 + 2?"}]},
+    }
+    app = agent.setup_webserver()
+    agent.setup_exception_middleware(app)
 
-    # A refusal every retry would repeat fails the run with its status, which its caller does not retry.
-    with pytest.raises(HTTPException) as raised:
-        await agent.run(SimpleNamespace(cookies={}), body)
-    assert raised.value.status_code == 422 and "cannot run" in raised.value.detail
+    # A refusal every retry would repeat answers /run with its status, not 500, so its caller does not run it again.
+    reply = TestClient(app).post("/run", json=body)
+    assert reply.status_code == 422 and "cannot run" in reply.json()["detail"]
     owner.stop.assert_awaited_once()

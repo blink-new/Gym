@@ -781,10 +781,11 @@ async def test_delegated_verification_stops_only_its_own_group_and_strips_caller
     [
         (422, b'{"detail": "The verifier image cannot run the check\'s runtime"}', "cannot run the check's runtime"),
         (422, b'{"detail": [{"loc": ["body", "ng_sandbox_access"]}]}', "ng_sandbox_access"),
-        (404, b"not json", "Not Found"),
+        (404, b"not json", "not json"),
         (503, b'{"detail": "busy"}', None),
+        (429, b'{"detail": "slow down"}', None),
     ],
-    ids=["refusal", "listed-detail", "non-json", "outage"],
+    ids=["refusal", "listed-detail", "non-json", "outage", "rate-limited"],
 )
 async def test_a_downstream_graders_refusal_fails_the_request_with_its_reason(
     monkeypatch: pytest.MonkeyPatch, status: int, body: bytes, reason: str | None
