@@ -7,10 +7,14 @@ from unittest.mock import AsyncMock
 
 from pytest import MonkeyPatch, raises
 
-from nemo_gym.agents import SandboxPythonRuntime
+from nemo_gym.agents.utils.sandbox_python import SandboxPythonRuntime
 from nemo_gym.core.failure_kinds import PROVIDER_REQUEST_FAILED
-from nemo_gym.sandbox import AsyncSandbox, SandboxAccess, SandboxExecResult, SandboxSpec
-from nemo_gym.verification import PythonGraderError, PythonVerifier, SandboxVerificationError, python_verifier
+from nemo_gym.sandbox.access import SandboxAccess
+from nemo_gym.sandbox.api import AsyncSandbox
+from nemo_gym.sandbox.providers.base import SandboxExecResult, SandboxSpec
+from nemo_gym.verification import python_verifier
+from nemo_gym.verification.python_verifier import PythonGraderError, PythonVerifier
+from nemo_gym.verification.sandbox_verification import SandboxVerificationError
 
 
 async def test_standalone_grader_returns_results_and_child_timeout_in_one_held_sandbox(
