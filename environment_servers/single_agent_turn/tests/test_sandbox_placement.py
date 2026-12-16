@@ -161,6 +161,14 @@ async def test_disconnect_during_reverification_releases_the_resources_session_a
     seed = _seed_reply(verifier_mode="separate", verifier_group={"image": "grader:1", "workdir": "/grade"})
     client.responses = [seed, client.responses[-1]]
     client.slow_path = "/verify"
+    post = type(client).post
+
+    async def network_post(self: Any, server_name: str, url_path: str, **kwargs: Any) -> Any:
+        # A real request suspends, which is where the disconnect's cancellation would land during cleanup.
+        await asyncio.sleep(0)
+        return await post(self, server_name, url_path, **kwargs)
+
+    object.__setattr__(client, "post", network_post.__get__(client))
     app = ClientDisconnectCancellationMiddleware(server.setup_webserver())
     scope: Scope = {
         "type": "http",
@@ -182,6 +190,25 @@ async def test_disconnect_during_reverification_releases_the_resources_session_a
 
     assert _paths(client) == ["/seed_session", "/verify", "/close_session"]
     assert provider.running() == []
+    assert not server._running_cleanups
+
+
+async def test_a_failed_reverification_cleanup_is_left_to_the_shutdown_sweep() -> None:
+    provider = _Provider()
+    server, client = _verifier_only_server(provider)
+    seed = _seed_reply(verifier_mode="separate", verifier_group={"image": "grader:1", "workdir": "/grade"})
+    client.responses = [seed, *client.responses[-2:]]
+    client.fail_path = "/close_session"
+    row = {"response": _agent_response().model_dump(mode="json"), "responses_create_params": {"input": "saved"}}
+
+    result = await server.reverify(row)
+
+    assert result["reward"] == 1 and provider.running() == []
+    assert len(server._running_cleanups) == 1
+    await server.finish_running_cleanups()
+    assert _paths(client) == ["/seed_session", "/verify", "/close_session", "/close_session"]
+    # The sweep closes the session under the replay's own rollout, which a checkpointing server requires.
+    assert len(set(client.rollout_ids)) == 1 and client.rollout_ids[0].startswith("reverify-")
 
 
 @pytest.mark.parametrize("tools", [False, True], ids=["no tools", "with tools"])
