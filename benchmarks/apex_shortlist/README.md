@@ -36,6 +36,7 @@ Writes `data/apex_shortlist_benchmark.jsonl` with one row per problem:
 
 ```bash
 gym env start \
+    --config nemo_gym/sandbox/providers/docker/configs/docker.yaml \
     --model-type vllm_model \
     --benchmark apex_shortlist
 ```
