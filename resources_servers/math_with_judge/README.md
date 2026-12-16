@@ -25,8 +25,8 @@ requests sequentially. Concurrent requests use separate sandboxes. With the LLM 
 (`should_use_judge: false`), each Environment Server process keeps at most `library_verifier_max_concurrency` of
 them (16 by default), the same number of checks this server runs at once, and further requests wait for one to be
 returned or stopped. With the judge on, the Environment Server holds a sandbox through the judge call too, so no cap
-is declared and judge calls are not limited by it. The owner stops a sandbox when it
-reaches this limit, after a failed or masked verification, or at server shutdown. Under the default one-second
+is declared and judge calls are not limited by it. The owner stops a sandbox after its last use
+(`verifier_sandbox_max_uses`), after a failed or masked verification, or at server shutdown. Under the default one-second
 `server_shutdown_timeout_seconds`, idle ones can outlive the server until their `ttl_s`; raise it, for example to 30,
 to stop them at shutdown. Each library check runs in a new process
 and removes its request files. The installed runtime and the rest of the container filesystem persist between uses.

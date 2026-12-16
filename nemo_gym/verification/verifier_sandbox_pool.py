@@ -174,12 +174,18 @@ class VerifierSandboxPool:
 
     async def _retire_use(self, owner: _SandboxOwner, use: VerifierSandboxUse) -> None:
         # A native cancellation (asyncio.timeout) passes the owner's shield and would cut the provider's stop short,
-        # leaving the container running after its place was freed. The stop finishes in its own task and frees the
-        # place only then.
+        # leaving the container running after its place was freed. The stop finishes in its own task, and a cancelled
+        # caller's place is freed only once it has.
         kind = (use.spec, use.max_uses)
         stop = asyncio.ensure_future(_retire(owner, use.key))
-        stop.add_done_callback(lambda _: self._release(kind))
-        await asyncio.shield(stop)
+        try:
+            await asyncio.shield(stop)
+        except BaseException:
+            stop.add_done_callback(lambda _: self._release(kind))
+            raise
+        # Freed here rather than in a callback, so a checkout that stopped an expired verifier takes the place before
+        # a later one.
+        self._release(kind)
 
 
 async def _retire(owner: _SandboxOwner, key: str) -> None:

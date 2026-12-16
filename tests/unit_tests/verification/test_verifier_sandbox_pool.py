@@ -204,6 +204,39 @@ async def test_a_grade_cancelled_while_its_verifier_stops_still_stops_it_before_
     assert owner.keys == [] and all(box["state"] == "stopped" for box in provider.boxes.values())
 
 
+async def test_a_grade_that_stops_an_expired_verifier_at_the_cap_takes_the_freed_place_first() -> None:
+    stopping, finish = asyncio.Event(), asyncio.Event()
+
+    class SlowFirstStop(FakeSnapshotProvider):
+        async def close(self, handle: SandboxHandle) -> None:
+            if not finish.is_set():
+                stopping.set()
+                await finish.wait()
+            await super().close(handle)
+
+    owner = OwnedSandboxes(SlowFirstStop(), state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60)
+    lent: list[str] = []
+
+    async def grade(name: str) -> None:
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1) as use:
+            lent.append(name)
+            use.reusable = True
+
+    async with pool.checkout(owner, spec, max_uses=8, max_live=1) as first:
+        first.reusable = True
+    first.expires_at = time.monotonic() - 1
+    early = asyncio.create_task(grade("early"))
+    await stopping.wait()
+    # A later grade arrives while the early one stops the expired verifier, and waits at the cap.
+    late = asyncio.create_task(grade("late"))
+    await _settle()
+    finish.set()
+    await asyncio.wait_for(asyncio.gather(early, late), 5)
+    assert lent == ["early", "late"]
+
+
 @pytest.mark.parametrize("cancelled", [False, True], ids=["failed", "cancelled"])
 async def test_a_verifier_that_never_started_frees_its_place_under_the_cap(cancelled: bool) -> None:
     starting, answer = asyncio.Event(), asyncio.Event()
