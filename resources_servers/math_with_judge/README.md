@@ -21,9 +21,11 @@ gym env start \
 The tool-free Simple Agent and LangGraph math pairings call the model directly. Their Environment Server
 lends the Resources Server a network-disabled verifier sandbox for each episode. Training and evaluation
 receive each reward as soon as its answer is graded. By default an idle sandbox can serve up to 16
-requests sequentially. Concurrent requests use separate sandboxes, at most `library_verifier_max_concurrency`
-(16 by default) per Environment Server process, the same number of checks this server runs at once. Further
-requests wait for a sandbox to be returned. The owner stops a sandbox when it
+requests sequentially. Concurrent requests use separate sandboxes. With the LLM judge off
+(`should_use_judge: false`), each Environment Server process keeps at most `library_verifier_max_concurrency` of
+them (16 by default), the same number of checks this server runs at once, and further requests wait for one to be
+returned or stopped. With the judge on, the Environment Server holds a sandbox through the judge call too, so no cap
+is declared and judge calls are not limited by it. The owner stops a sandbox when it
 reaches this limit, after a failed or masked verification, or at server shutdown. Under the default one-second
 `server_shutdown_timeout_seconds`, idle ones can outlive the server until their `ttl_s`; raise it, for example to 30,
 to stop them at shutdown. Each library check runs in a new process

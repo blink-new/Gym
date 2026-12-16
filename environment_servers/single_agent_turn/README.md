@@ -178,7 +178,8 @@ unless the verifier group's `max_verifier_uses` is above 1. Then an idle group l
 verifier serves up to that many requests, one at a time, and is stopped after a masked or interrupted grade, after
 its last use, or at shutdown. A verifier group's `max_concurrent_verifiers` caps how many of its groups are live at
 once in one Environment Server process; further grades wait for one to be returned or stopped. `math_with_judge`
-sets both to 16 by default (`verifier_sandbox_max_uses` and `library_verifier_max_concurrency`). If provisioning
+reuses each group for up to 16 requests (`verifier_sandbox_max_uses`) and, with its LLM judge off, caps them at
+`library_verifier_max_concurrency` (16). If provisioning
 or lending fails, the attempt records an infrastructure failure and receives no reward. Keep the agent-group
 configuration for tasks that need tools or a working environment during the turn.
 

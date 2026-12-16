@@ -2213,9 +2213,12 @@ async def test_the_seed_reply_declares_a_separate_verifier_and_its_image() -> No
 
     assert reply.verifier_mode == "separate"
     assert reply.sandbox_group is None
+    # The judge is on by default; its calls run under the same loan, so no cap is declared.
     assert reply.verifier_group == SandboxGroupSpec(
-        image="python:3.13-slim", workdir="/workspace", max_verifier_uses=16, max_concurrent_verifiers=16
+        image="python:3.13-slim", workdir="/workspace", max_verifier_uses=16
     )
+    server.config = server.config.model_copy(update={"should_use_judge": False})
+    assert server.verifier_group(MagicMock()).max_concurrent_verifiers == 16
     wire = reply.model_dump()
     assert wire["verifier_mode"] == "separate"
     assert wire["verifier_group"]["image"] == "python:3.13-slim"

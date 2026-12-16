@@ -510,7 +510,11 @@ Example output: "My final verdict is different [[A!=B]]"."""
             image=self.config.verifier_sandbox_image,
             workdir=VERIFIER_SANDBOX_WORKDIR,
             max_verifier_uses=self.config.verifier_sandbox_max_uses,
-            max_concurrent_verifiers=self.config.library_verifier_max_concurrency,
+            # The Environment Server holds the verifier for the whole /verify, judge calls included, so a cap at the
+            # check's concurrency would also bound the judge calls in flight.
+            max_concurrent_verifiers=None
+            if self.config.should_use_judge
+            else self.config.library_verifier_max_concurrency,
         )
 
     def refuse_without_verifier_sandbox(self, access: SandboxAccess | None) -> None:
