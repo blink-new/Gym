@@ -1062,7 +1062,7 @@ class BaseEnvironmentServer(SimpleServer, Generic[EpisodeRequestT, EpisodeRespon
                     error,
                     stage="verification",
                     terminal=is_sandbox_config_error(error),
-                    failure_kind=PROVIDER_SETUP_FAILED,
+                    failure_kind=error.failure_kind if isinstance(error, NgFailureEvent) else PROVIDER_SETUP_FAILED,
                     name_error_type=True,
                     **evidence,
                 ) from error

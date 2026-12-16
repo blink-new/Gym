@@ -123,6 +123,7 @@ from nemo_gym.sandbox.providers.base import (
     SupportsSandboxNetworkRules,
     SupportsSandboxSnapshot,
     provider_capabilities,
+    sandbox_request_rejected,
 )
 from nemo_gym.sandbox.providers.registry import create_provider
 from nemo_gym.server_runtime._checkpoint.settings import checkpoint_settings
@@ -507,12 +508,16 @@ def check_lending(provider: object) -> None:
 
 
 def is_sandbox_config_error(error: BaseException) -> bool:
-    """Whether a sandbox failed to start on its configuration or a missing dependency, which every retry repeats.
+    """Whether a sandbox failed to start on its configuration, a missing dependency or the provider's typed refusal of
+    the request, which every retry repeats.
 
     The Environment Server fails an attempt on such an error for good, and so does a Resources Server that starts its
     own verifier sandbox. Any other failure to start one, such as an unreachable provider, may pass on a retry.
     """
-    return isinstance(error, (ConfigError, ValueError, ImportError, SandboxProviderOptionTypeError))
+    return (
+        isinstance(error, (ConfigError, ValueError, ImportError, SandboxProviderOptionTypeError))
+        or sandbox_request_rejected(error) is not None
+    )
 
 
 def check_provider(

@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         run_verification_in_sandbox,
         run_verification_sandbox,
     )
+    from nemo_gym.verification.test_script_network import unreachable_host_before_tests
     from nemo_gym.verification.verifier_fixture import (
         VerifierFixture,
         exercise_verifier_fixture,
@@ -83,6 +84,7 @@ _PUBLIC_API = {
     "reraise_judge_errors": "judge",
     "run_verification_in_sandbox": "sandbox_verification",
     "run_verification_sandbox": "sandbox_verification",
+    "unreachable_host_before_tests": "test_script_network",
 }
 __getattr__, __dir__ = lazy_exports(__name__, _PUBLIC_API)
 __all__ = sorted(_PUBLIC_API)
