@@ -21,7 +21,8 @@ gym env start \
 The tool-free Simple Agent and LangGraph math pairings call the model directly. Their Environment Server
 lends the Resources Server a network-disabled verifier sandbox for each episode. Training and evaluation
 receive each reward as soon as its answer is graded. By default an idle sandbox can serve up to 16
-requests sequentially. Concurrent requests can start additional sandboxes. The owner stops a sandbox when it
+requests sequentially. Concurrent requests can start additional sandboxes, and the server runs at most
+`library_verifier_max_concurrency` checks at once (16 by default). The owner stops a sandbox when it
 reaches this limit, after a failed or masked verification, or at server shutdown. Each library check runs in a new process
 and removes its request files. The installed runtime and the rest of the container filesystem persist between uses.
 Set `verifier_sandbox_max_uses: 1` on the Resources Server when answers need a fresh container each time.

@@ -1934,7 +1934,7 @@ class TestLentSandboxCheck:
         assert "ng_sandbox_access" not in row
         response = TestClient(server.setup_webserver(), raise_server_exceptions=False).post(path, json=row)
         assert response.status_code == 422
-        # ns_tools tells a grader that needs a loan by exactly this location.
+        # The refusal names the missing loan the way FastAPI names any missing request field.
         assert any(error["loc"] == ["body", "ng_sandbox_access"] for error in response.json()["detail"])
         assert "reward" not in response.json()
 

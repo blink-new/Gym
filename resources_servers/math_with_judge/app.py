@@ -107,7 +107,7 @@ class LibraryJudgeMathResourcesServerConfig(BaseResourcesServerConfig):
     library_verifier_timeout_seconds: PositiveFloat = 10.0
     # Additional address space the verifier child may allocate in the Linux grading sandbox.
     library_verifier_memory_limit_mb: PositiveInt | None = 4096
-    library_verifier_max_concurrency: PositiveInt = 32
+    library_verifier_max_concurrency: PositiveInt = 16
     # The image of the verifier's sandbox. The check's Python runtime is uploaded into it, so the image needs only
     # uname, bash, tar with gzip, an executable /tmp, and musl or glibc 2.17 or later that getconf or ldd reports, on
     # x86_64 or aarch64.
