@@ -135,6 +135,7 @@ _REJUDGE_GRADING_KEYS = frozenset(
         "verdict",
         "library_reward",
         "mask_sample",
+        "prior_instance_mask",
         "evaluation_completed",
         "failure_kind",
         "failure_reason",
