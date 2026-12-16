@@ -4,6 +4,9 @@ config_paths:
 code_gen_simple_agent:
   responses_api_agents:
     simple_agent:
+      resources_server:
+        type: resources_servers
+        name: code_gen
       datasets:
       - name: opencodereasoning_filtered_train
         type: train
