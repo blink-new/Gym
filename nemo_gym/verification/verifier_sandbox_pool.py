@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exclusive, bounded reuse of a verifier's offline sandboxes."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -36,38 +37,41 @@ class VerifierSandboxUse:
     reusable: bool = False
 
 
+# The verifiers that can stand in for each other: the same sandbox spec and use limit.
+_Kind = tuple[SandboxSpec, int]
+
+
 class VerifierSandboxPool:
-    """Keep idle verifiers for one server and provider. The server owns and stops the sandboxes."""
+    """Keep idle verifiers for one server and provider. The server owns and stops the sandboxes.
+
+    A verifier is live from the moment its sandbox starts until it is stopped, whether lent or idle. A checkout that
+    names ``max_live`` waits while that many verifiers of its kind are live, until one is returned or stopped.
+    """
 
     def __init__(self) -> None:
         self._idle: list[VerifierSandboxUse] = []
+        self._live: list[_Kind] = []
+        self._waiters: list[tuple[_Kind, asyncio.Future[None]]] = []
         self._closed = False
 
     def close(self) -> None:
         """End checkout before the owner's shutdown sweep stops idle and active sandboxes."""
         self._closed = True
         self._idle.clear()
+        for _, waiter in self._waiters:
+            if not waiter.done():
+                waiter.set_result(None)
 
     @asynccontextmanager
     async def checkout(
-        self, owner: _SandboxOwner, spec: SandboxSpec, *, max_uses: int
+        self, owner: _SandboxOwner, spec: SandboxSpec, *, max_uses: int, max_live: int | None = None
     ) -> AsyncIterator[VerifierSandboxUse]:
-        """Lend a compatible idle verifier or create one. Concurrent grades get separate sandboxes."""
-        if self._closed:
-            raise RuntimeError("the verifier sandbox pool is closed")
-        use = next(
-            (entry for entry in reversed(self._idle) if entry.spec == spec and entry.max_uses == max_uses), None
-        )
-        if use is not None:
-            # Remove before awaiting so another request cannot take the same sandbox.
-            self._idle.remove(use)
-            if monotonic() >= use.expires_at or owner.get(use.key) is not use.sandbox:
-                await _retire(owner, use.key)
-                use = None
-        if use is None:
-            key = f"verifier/{token_hex(16)}"
-            expires_at = monotonic() + spec.ttl_s if spec.ttl_s is not None else float("inf")
-            use = VerifierSandboxUse(key, await owner.create(key, spec), spec, expires_at, max_uses)
+        """Lend a compatible idle verifier or create one.
+
+        Concurrent grades get separate sandboxes, at most ``max_live`` of a kind at once when it is set.
+        """
+        kind = (spec, max_uses)
+        use = await self._take(owner, kind, max_live)
         use.uses += 1
         use.reusable = False
         try:
@@ -81,8 +85,67 @@ class VerifierSandboxPool:
         finally:
             if use.reusable and use.uses < max_uses and not self._closed and monotonic() < use.expires_at:
                 self._idle.append(use)
+                self._wake(kind)
             else:
-                await _retire(owner, use.key)
+                await self._retire_use(owner, use)
+
+    async def _take(self, owner: _SandboxOwner, kind: _Kind, max_live: int | None) -> VerifierSandboxUse:
+        spec, max_uses = kind
+        while True:
+            if self._closed:
+                raise RuntimeError("the verifier sandbox pool is closed")
+            use = next((entry for entry in reversed(self._idle) if (entry.spec, entry.max_uses) == kind), None)
+            if use is not None:
+                # Remove before awaiting so another request cannot take the same sandbox.
+                self._idle.remove(use)
+                if monotonic() < use.expires_at and owner.get(use.key) is use.sandbox:
+                    return use
+                await self._retire_use(owner, use)
+                continue
+            if max_live is None or self._live.count(kind) < max_live:
+                break
+            await self._wait(kind)
+        # Live while the provider starts it, so concurrent checkouts cannot pass the cap.
+        self._live.append(kind)
+        key = f"verifier/{token_hex(16)}"
+        expires_at = monotonic() + spec.ttl_s if spec.ttl_s is not None else float("inf")
+        try:
+            sandbox = await owner.create(key, spec)
+        except BaseException:
+            self._release(kind)
+            raise
+        return VerifierSandboxUse(key, sandbox, spec, expires_at, max_uses)
+
+    async def _wait(self, kind: _Kind) -> None:
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        entry = (kind, waiter)
+        self._waiters.append(entry)
+        try:
+            await waiter
+        except BaseException:
+            self._waiters = [other for other in self._waiters if other is not entry]
+            # A wakeup that arrived together with the cancellation belongs to the next checkout of this kind.
+            if waiter.done() and not waiter.cancelled():
+                self._wake(kind)
+            raise
+        self._waiters = [other for other in self._waiters if other is not entry]
+
+    def _wake(self, kind: _Kind) -> None:
+        """Wake the longest-waiting checkout of ``kind``, which takes the idle verifier or the free place."""
+        for waiting, waiter in self._waiters:
+            if waiting == kind and not waiter.done():
+                waiter.set_result(None)
+                return
+
+    def _release(self, kind: _Kind) -> None:
+        self._live.remove(kind)
+        self._wake(kind)
+
+    async def _retire_use(self, owner: _SandboxOwner, use: VerifierSandboxUse) -> None:
+        try:
+            await _retire(owner, use.key)
+        finally:
+            self._release((use.spec, use.max_uses))
 
 
 async def _retire(owner: _SandboxOwner, key: str) -> None:

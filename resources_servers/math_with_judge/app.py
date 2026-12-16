@@ -509,6 +509,7 @@ Example output: "My final verdict is different [[A!=B]]"."""
             image=self.config.verifier_sandbox_image,
             workdir=VERIFIER_SANDBOX_WORKDIR,
             max_verifier_uses=self.config.verifier_sandbox_max_uses,
+            max_concurrent_verifiers=self.config.library_verifier_max_concurrency,
         )
 
     def refuse_without_verifier_sandbox(self, access: SandboxAccess | None) -> None:

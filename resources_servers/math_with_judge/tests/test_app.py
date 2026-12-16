@@ -2206,7 +2206,7 @@ async def test_the_seed_reply_declares_a_separate_verifier_and_its_image() -> No
     assert reply.verifier_mode == "separate"
     assert reply.sandbox_group is None
     assert reply.verifier_group == SandboxGroupSpec(
-        image="python:3.13-slim", workdir="/workspace", max_verifier_uses=16
+        image="python:3.13-slim", workdir="/workspace", max_verifier_uses=16, max_concurrent_verifiers=16
     )
     wire = reply.model_dump()
     assert wire["verifier_mode"] == "separate"

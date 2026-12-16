@@ -176,7 +176,9 @@ The Environment Server checks the pairing before the agent activates. After the 
 with `no_network` only to the verifier and releases it after grading. The group is fresh
 unless the verifier group's `max_verifier_uses` is above 1. Then an idle group left by earlier grades of the same
 verifier serves up to that many requests, one at a time, and is stopped after a masked or interrupted grade, after
-its last use, or at shutdown. `math_with_judge` sets 16 by default (`verifier_sandbox_max_uses`). If provisioning
+its last use, or at shutdown. A verifier group's `max_concurrent_verifiers` caps how many of its groups are live at
+once in one Environment Server process; further grades wait for one to be returned or stopped. `math_with_judge`
+sets both to 16 by default (`verifier_sandbox_max_uses` and `library_verifier_max_concurrency`). If provisioning
 or lending fails, the attempt records an infrastructure failure and receives no reward. Keep the agent-group
 configuration for tasks that need tools or a working environment during the turn.
 

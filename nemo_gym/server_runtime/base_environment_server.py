@@ -1040,9 +1040,18 @@ class BaseEnvironmentServer(SimpleServer, Generic[EpisodeRequestT, EpisodeRespon
     async def verifier_checkout(
         self, request: EpisodeRequestT, attempt: AttemptSandbox | None, **evidence: Any
     ) -> AsyncIterator[tuple[SandboxAccess | None, VerifierSandboxUse | None]]:
-        """Lend a verifier for one request. Only explicitly reusable separate groups can cross attempts."""
+        """Lend a verifier for one request.
+
+        A separate group that declares reuse or a cap on live verifiers goes through the pool, and only a reusable one
+        crosses attempts.
+        """
         group = attempt.verifier_group if attempt is not None else None
-        if attempt is None or attempt.verifier_mode != "separate" or group is None or group.max_verifier_uses == 1:
+        if (
+            attempt is None
+            or attempt.verifier_mode != "separate"
+            or group is None
+            or (group.max_verifier_uses == 1 and group.max_concurrent_verifiers is None)
+        ):
             yield await self.verifier_sandbox_access(request, attempt, **evidence), None
             return
         async with AsyncExitStack() as cleanup:
@@ -1051,7 +1060,12 @@ class BaseEnvironmentServer(SimpleServer, Generic[EpisodeRequestT, EpisodeRespon
                 # A shared container spans attempts, so its metadata cannot identify one task or rollout.
                 spec = self._attempt_group_spec(attempt, for_verifier=True, metadata={})
                 use = await cleanup.enter_async_context(
-                    self._verifier_pool.checkout(self.sandboxes, spec, max_uses=group.max_verifier_uses)
+                    self._verifier_pool.checkout(
+                        self.sandboxes,
+                        spec,
+                        max_uses=group.max_verifier_uses,
+                        max_live=group.max_concurrent_verifiers,
+                    )
                 )
                 workdir = spec.workdir or "/"
                 if use.uses == 1:

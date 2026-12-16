@@ -64,3 +64,50 @@ async def test_shutdown_during_create_retires_the_new_sandbox_before_lending_it(
         async with pool.checkout(owner, SandboxSpec(image="grader", ttl_s=60), max_uses=8):
             pytest.fail("lent a sandbox after shutdown")
     assert owner.keys == []
+
+
+async def _settle() -> None:
+    # Let the started grades run until each one waits.
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+async def test_a_wakeup_that_meets_a_cancellation_passes_to_the_next_waiting_grade() -> None:
+    owner = OwnedSandboxes(FakeSnapshotProvider(), state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60)
+    lent: list[str] = []
+
+    async def grade() -> None:
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1) as use:
+            lent.append(use.key)
+            use.reusable = True
+
+    async with pool.checkout(owner, spec, max_uses=8, max_live=1) as held:
+        first, second = asyncio.create_task(grade()), asyncio.create_task(grade())
+        await _settle()
+        assert lent == []  # Both wait at the cap rather than start another verifier.
+        held.reusable = True
+    # Returning the verifier woke the first waiting grade, which is cancelled before it runs.
+    first.cancel()
+    await asyncio.wait_for(second, 5)
+    assert lent == [held.key] and owner.keys == [held.key]
+    with pytest.raises(asyncio.CancelledError):
+        await first
+
+
+async def test_shutdown_wakes_grades_waiting_at_the_cap() -> None:
+    owner = OwnedSandboxes(FakeSnapshotProvider(), state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60)
+
+    async def grade() -> None:
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1):
+            pytest.fail("shutdown admitted another grade")
+
+    async with pool.checkout(owner, spec, max_uses=8, max_live=1):
+        waiting = asyncio.create_task(grade())
+        await _settle()
+        pool.close()
+        with pytest.raises(RuntimeError, match="closed"):
+            await asyncio.wait_for(waiting, 5)

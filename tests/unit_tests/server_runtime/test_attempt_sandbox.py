@@ -800,6 +800,36 @@ async def test_a_reusable_verifier_that_cannot_start_keeps_the_providers_failure
     assert provider.running() == []
 
 
+@pytest.mark.parametrize("max_uses", [1, 16], ids=["fresh", "reused"])
+async def test_a_verifier_cap_makes_concurrent_grades_wait_for_a_live_verifier(max_uses: int) -> None:
+    class _Counting(_Provider):
+        peak = 0
+
+        async def create(self, spec: SandboxSpec) -> SandboxHandle:
+            handle = await super().create(spec)
+            self.peak = max(self.peak, len(self.running()))
+            return handle
+
+    provider = _Counting()
+    server = _server(provider)
+    group = SandboxGroupSpec(
+        image="python:3.13-slim", workdir="/workspace", max_verifier_uses=max_uses, max_concurrent_verifiers=1
+    )
+    attempt, _ = await server.seed_attempt_sandbox(_request(), key="a", verifier_mode="separate", verifier_group=group)
+
+    async def grade() -> None:
+        async with server.verifier_checkout(_request(), attempt) as (_, use):
+            for _ in range(20):
+                await asyncio.sleep(0)
+            use.reusable = True
+
+    await asyncio.wait_for(asyncio.gather(grade(), grade()), 5)
+
+    # One verifier at a time: a reused one serves both grades, a fresh one is stopped before the next starts.
+    assert provider.peak == 1
+    assert len(provider.boxes) == (2 if max_uses > 1 else 3)  # The agent's group, then the verifiers.
+
+
 async def test_a_failed_prepare_is_retried_only_when_the_resources_servers_error_is() -> None:
     provider = _Provider()
     server = _server(provider)

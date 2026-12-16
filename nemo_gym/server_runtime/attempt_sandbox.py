@@ -139,6 +139,9 @@ class SandboxGroupSpec(BaseModel):
 
     # A verifier explicitly opts into sequential reuse of its offline group. Agent groups are always per attempt.
     max_verifier_uses: int = Field(default=1, ge=1, exclude_if=lambda value: value == 1)
+    # At most this many of a verifier's groups are live at once in one Environment Server process; more grades wait
+    # for one to be returned or stopped. Unset, each concurrent grade gets its own group.
+    max_concurrent_verifiers: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
     @field_validator("sidecars")
     @classmethod
