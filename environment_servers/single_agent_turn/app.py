@@ -85,7 +85,7 @@ from nemo_gym.core import (
 from nemo_gym.core.failure_kinds import PROVIDER_CREDENTIALS_REJECTED
 from nemo_gym.data import materialize_task
 from nemo_gym.metrics import add_perf_metrics
-from nemo_gym.sandbox import SandboxAccess
+from nemo_gym.sandbox import SandboxAccess, sandbox_request_rejected
 from nemo_gym.server_runtime import (
     AGENT_CONTEXT_KEY_NAME,
     ATTEMPT_SANDBOX_BLOCKS,
@@ -1703,9 +1703,14 @@ class SingleAgentTurnEnvironmentServer(BaseEnvironmentServer[SingleAgentTurnRequ
                 payload.pop(NG_SANDBOX_ACCESS_KEY, None)
             return SingleAgentTurnResult.model_validate(payload)
         except Exception as error:
+            # A provider that refused the Resources Server's own verifier sandbox refuses it again on a retry, as when
+            # this server starts the verifier's group (start_attempt_sandbox).
+            refused = sandbox_request_rejected(error)
             raise dependency_failure(
                 error,
                 stage="verification",
+                terminal=True if refused is not None else None,
+                failure_kind=refused.failure_kind if refused is not None else None,
                 partial_response=agent_response,
                 agent_observations=observations,
                 trajectory=trajectory,
