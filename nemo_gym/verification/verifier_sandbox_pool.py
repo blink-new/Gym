@@ -45,7 +45,8 @@ class VerifierSandboxPool:
     """Keep idle verifiers for one server and provider. The server owns and stops the sandboxes.
 
     A verifier is live from the moment its sandbox starts until it is stopped, whether lent or idle. A checkout that
-    names ``max_live`` waits while that many verifiers of its kind are live, until one is returned or stopped.
+    names ``max_live`` waits while that many verifiers of its kind are live, until one is returned or stopped. Waiting
+    checkouts are served in arrival order: a later one never takes the verifier returned to an earlier one.
     """
 
     def __init__(self) -> None:
@@ -91,20 +92,27 @@ class VerifierSandboxPool:
 
     async def _take(self, owner: _SandboxOwner, kind: _Kind, max_live: int | None) -> VerifierSandboxUse:
         spec, max_uses = kind
+        # A new checkout lines up behind those already waiting, including one woken for a returned verifier that has
+        # not run yet. Once woken, a checkout that finds nothing to take waits again at the front of the line.
+        arriving = True
         while True:
             if self._closed:
                 raise RuntimeError("the verifier sandbox pool is closed")
-            use = next((entry for entry in reversed(self._idle) if (entry.spec, entry.max_uses) == kind), None)
-            if use is not None:
-                # Remove before awaiting so another request cannot take the same sandbox.
-                self._idle.remove(use)
-                if monotonic() < use.expires_at and owner.get(use.key) is use.sandbox:
-                    return use
-                await self._retire_use(owner, use)
-                continue
-            if max_live is None or self._live.count(kind) < max_live:
-                break
-            await self._wait(kind)
+            behind = arriving and max_live is not None and any(waiting == kind for waiting, _ in self._waiters)
+            if not behind:
+                use = next((entry for entry in reversed(self._idle) if (entry.spec, entry.max_uses) == kind), None)
+                if use is not None:
+                    # Remove before awaiting so another request cannot take the same sandbox.
+                    self._idle.remove(use)
+                    if monotonic() < use.expires_at and owner.get(use.key) is use.sandbox:
+                        return use
+                    await self._retire_use(owner, use)
+                    arriving = False
+                    continue
+                if max_live is None or self._live.count(kind) < max_live:
+                    break
+            await self._wait(kind, front=not arriving)
+            arriving = False
         # Live while the provider starts it, so concurrent checkouts cannot pass the cap.
         self._live.append(kind)
         key = f"verifier/{token_hex(16)}"
@@ -116,10 +124,13 @@ class VerifierSandboxPool:
             raise
         return VerifierSandboxUse(key, sandbox, spec, expires_at, max_uses)
 
-    async def _wait(self, kind: _Kind) -> None:
+    async def _wait(self, kind: _Kind, *, front: bool = False) -> None:
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         entry = (kind, waiter)
-        self._waiters.append(entry)
+        if front:
+            self._waiters.insert(0, entry)
+        else:
+            self._waiters.append(entry)
         try:
             await waiter
         except BaseException:

@@ -96,6 +96,34 @@ async def test_a_wakeup_that_meets_a_cancellation_passes_to_the_next_waiting_gra
         await first
 
 
+async def test_a_grade_waiting_at_the_cap_is_served_before_a_later_one() -> None:
+    owner = OwnedSandboxes(FakeSnapshotProvider(), state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60)
+    lent: list[str] = []
+    returned, arrived = asyncio.Event(), asyncio.Event()
+
+    async def grade(name: str, *, after: asyncio.Event | None = None) -> None:
+        if after is not None:
+            await after.wait()
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1) as use:
+            lent.append(name)
+            if name == "holder":
+                await returned.wait()
+            use.reusable = True
+
+    holder = asyncio.create_task(grade("holder"))
+    await _settle()
+    waiting = asyncio.create_task(grade("waiting"))
+    later = asyncio.create_task(grade("later", after=arrived))
+    await _settle()
+    # The later grade reaches the pool in the same loop step in which the holder returns the verifier.
+    returned.set()
+    arrived.set()
+    await asyncio.wait_for(asyncio.gather(holder, waiting, later), 5)
+    assert lent == ["holder", "waiting", "later"] and len(owner.keys) == 1
+
+
 async def test_shutdown_wakes_grades_waiting_at_the_cap() -> None:
     owner = OwnedSandboxes(FakeSnapshotProvider(), state_dir=None, server_name="grader")
     pool = VerifierSandboxPool()
