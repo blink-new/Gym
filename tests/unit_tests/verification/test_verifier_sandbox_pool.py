@@ -289,3 +289,27 @@ async def test_grades_waiting_at_the_cap_are_served_in_arrival_order() -> None:
         held.reusable = True
     await asyncio.wait_for(asyncio.gather(*waiting), 5)
     assert served == [0, 1, 2]
+
+
+async def test_a_verifier_whose_stop_fails_keeps_its_place_until_a_retry_stops_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(VerifierSandboxPool, "STOP_RETRY_SECONDS", 0.01)
+    failures = [RuntimeError("provider unreachable")]
+
+    class FlakyStop(FakeSnapshotProvider):
+        async def close(self, handle: SandboxHandle) -> None:
+            if failures:
+                raise failures.pop()
+            await super().close(handle)
+
+    owner = OwnedSandboxes(FlakyStop(), state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60)
+    async with pool.checkout(owner, spec, max_uses=8, max_live=1) as first:
+        pass  # Not reusable, so it is retired, and its first stop fails.
+    assert owner.keys == [first.key]
+    async with asyncio.timeout(5):
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1) as second:
+            # The replacement starts only once a retry has stopped the first.
+            assert owner.keys == [second.key] and not failures

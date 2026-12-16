@@ -46,13 +46,18 @@ class VerifierSandboxPool:
 
     A verifier is live from the moment its sandbox starts until it is stopped, whether lent or idle. A checkout that
     names ``max_live`` waits while that many verifiers of its kind are live, until one is returned or stopped. Waiting
-    checkouts are served in arrival order: a later one never takes the verifier returned to an earlier one.
+    checkouts are served in arrival order: a later one never takes the verifier returned to an earlier one. A verifier
+    whose stop failed stays live, and its stop is tried again until it succeeds or the pool closes.
     """
+
+    # The wait before a failed stop is tried again, doubled after each failure up to a minute.
+    STOP_RETRY_SECONDS = 1.0
 
     def __init__(self) -> None:
         self._idle: list[VerifierSandboxUse] = []
         self._live: list[_Kind] = []
         self._waiters: list[tuple[_Kind, asyncio.Future[None]]] = []
+        self._stop_retries: set[asyncio.Task[None]] = set()
         self._closed = False
 
     def close(self) -> None:
@@ -62,6 +67,9 @@ class VerifierSandboxPool:
         for _, waiter in self._waiters:
             if not waiter.done():
                 waiter.set_result(None)
+        # The owner's shutdown sweep stops the sandboxes whose stops failed.
+        for retry in self._stop_retries:
+            retry.cancel()
 
     @asynccontextmanager
     async def checkout(
@@ -177,19 +185,42 @@ class VerifierSandboxPool:
         # leaving the container running after its place was freed. The stop finishes in its own task, and a cancelled
         # caller's place is freed only once it has.
         kind = (use.spec, use.max_uses)
-        stop = asyncio.ensure_future(_retire(owner, use.key))
+        stop = asyncio.ensure_future(_stop(owner, use.key))
         try:
             await asyncio.shield(stop)
         except BaseException:
-            stop.add_done_callback(lambda _: self._release(kind))
+            stop.add_done_callback(lambda done: self._after_stop(owner, use.key, kind, done))
             raise
-        # Freed here rather than in a callback, so a checkout that stopped an expired verifier takes the place before
+        # Settled here rather than in a callback, so a checkout that stopped an expired verifier takes the place before
         # a later one.
-        self._release(kind)
+        self._after_stop(owner, use.key, kind, stop)
+
+    def _after_stop(self, owner: _SandboxOwner, key: str, kind: _Kind, stop: asyncio.Future[bool]) -> None:
+        """Free a stopped verifier's place, or keep it taken while the stop is tried again."""
+        if self._closed or (not stop.cancelled() and stop.exception() is None and stop.result()):
+            self._release(kind)
+            return
+        retry = asyncio.ensure_future(self._stop_again(owner, key, kind))
+        self._stop_retries.add(retry)
+        retry.add_done_callback(self._stop_retries.discard)
+
+    async def _stop_again(self, owner: _SandboxOwner, key: str, kind: _Kind) -> None:
+        delay = self.STOP_RETRY_SECONDS
+        try:
+            while not self._closed:
+                await asyncio.sleep(delay)
+                if await _stop(owner, key):
+                    return
+                delay = min(2 * delay, 60.0)
+        finally:
+            self._release(kind)
 
 
-async def _retire(owner: _SandboxOwner, key: str) -> None:
+async def _stop(owner: _SandboxOwner, key: str) -> bool:
+    """Stop a verifier's sandbox. A failed stop leaves the owner tracking it, so it can be tried again."""
     try:
         await owner.stop(key)
     except Exception:
-        LOG.warning("Could not stop verifier sandbox %s; its owner will retry at shutdown", key, exc_info=True)
+        LOG.warning("Could not stop verifier sandbox %s; trying again before its place is reused", key, exc_info=True)
+        return False
+    return True
