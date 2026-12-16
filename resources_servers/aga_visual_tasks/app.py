@@ -3,12 +3,14 @@
 """Lend the original AGA task its image workspace and grade the final answer with the original graders."""
 
 import hashlib
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar
 
-from fastapi import FastAPI, Request
+from aiohttp import ClientResponseError
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import ConfigDict, Field, PrivateAttr
 
 from nemo_gym.client import SESSION_ID_KEY, get_response_json, raise_for_status
@@ -25,6 +27,7 @@ from nemo_gym.server_runtime import (
     ResourcesSessionConflictError,
     ReverifyMode,
     SimpleResourcesServer,
+    is_retryable_dependency_status,
     lost_session_verification,
 )
 from nemo_gym.server_runtime.sandbox_lending import (
@@ -185,6 +188,10 @@ class ResourcesServer(SimpleResourcesServer):
                 # A typed failure, such as the provider refusing the delegated verifier sandbox, keeps its kind.
                 raise
             except Exception as error:
+                if isinstance(error, ClientResponseError) and not is_retryable_dependency_status(error.status):
+                    # The downstream grader refused the request itself, such as a runtime its image cannot run: every
+                    # retry repeats it, so the attempt fails with its reason instead of the row being masked.
+                    raise HTTPException(error.status, _downstream_detail(error)) from error
                 return Result(
                     **(
                         body.model_dump()
@@ -196,6 +203,14 @@ class ResourcesServer(SimpleResourcesServer):
                         }
                     )
                 )
+
+
+def _downstream_detail(error: ClientResponseError) -> Any:
+    """The downstream grader's own reason for refusing a request, as its reply gave it."""
+    try:
+        return json.loads(getattr(error, "response_content", None) or b"")["detail"]
+    except (ValueError, KeyError, TypeError):
+        return f"the downstream grader refused the request: {error.status} {error.message}"
 
 
 def __getattr__(name: str) -> Any:

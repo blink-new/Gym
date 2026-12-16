@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from aiohttp import ClientResponseError
+from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 
 from nemo_gym.client import SESSION_ID_KEY, ServerClient
@@ -15,6 +16,7 @@ from nemo_gym.core import PROVIDER_REQUEST_REJECTED, NeMoGymResponse, NgFailureE
 from nemo_gym.core.failure_kinds import PROVIDER_CREATE_UNRECORDED
 from nemo_gym.sandbox import sandbox_failure
 from nemo_gym.server_runtime import OwnedSandboxes
+from resources_servers.aga_visual_tasks import app as aga_app
 from resources_servers.aga_visual_tasks.app import Config, ResourcesServer, Verify
 from resources_servers.aga_visual_tasks.verifier_fixture import fixture_grading_body
 from resources_servers.math_with_judge.app import (
@@ -102,9 +104,7 @@ async def test_private_grader_fields_survive_bridge_http(grader, correct):
     client.post.assert_not_called()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", [PROVIDER_REQUEST_REJECTED, PROVIDER_CREATE_UNRECORDED])
-async def test_a_refused_delegated_verifier_sandbox_keeps_its_failure_kind(kind):
+def _math_bridge(*, delegated: bool) -> tuple[ResourcesServer, MagicMock]:
     config = Config(
         name="aga",
         host="127.0.0.1",
@@ -114,23 +114,19 @@ async def test_a_refused_delegated_verifier_sandbox_keeps_its_failure_kind(kind)
         sandbox_image=None,
         image_root="/images",
         resources_server_by_agent={"math_with_judge_simple_agent": "aga_math_with_judge"},
-        delegated_verifier_sandbox={
-            "targets": ["aga_math_with_judge"],
-            "provider": "sandbox",
-            "image": "python:3.13-slim",
-            "ttl_s": 60,
-        },
+        delegated_verifier_sandbox=(
+            {"targets": ["aga_math_with_judge"], "provider": "sandbox", "image": "python:3.13-slim", "ttl_s": 60}
+            if delegated
+            else None
+        ),
     )
     client = MagicMock(spec=ServerClient)
     client.post = AsyncMock()
-    server = ResourcesServer(config=config, server_client=client)
-    owner = MagicMock(spec=OwnedSandboxes)
-    owner.create = AsyncMock(
-        side_effect=sandbox_failure(operation="create", failure_kind=kind, provider="fake", reason="refused")
-    )
-    owner.stop = AsyncMock()
-    server._sandboxes_on = lambda field: owner
-    body = Verify.model_validate(
+    return ResourcesServer(config=config, server_client=client), client
+
+
+def _math_row() -> Verify:
+    return Verify.model_validate(
         {
             "responses_create_params": {"input": []},
             "response": NeMoGymResponse(
@@ -149,9 +145,40 @@ async def test_a_refused_delegated_verifier_sandbox_keeps_its_failure_kind(kind)
         }
     )
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [PROVIDER_REQUEST_REJECTED, PROVIDER_CREATE_UNRECORDED])
+async def test_a_refused_delegated_verifier_sandbox_keeps_its_failure_kind(kind):
+    server, client = _math_bridge(delegated=True)
+    owner = MagicMock(spec=OwnedSandboxes)
+    owner.create = AsyncMock(
+        side_effect=sandbox_failure(operation="create", failure_kind=kind, provider="fake", reason="refused")
+    )
+    owner.stop = AsyncMock()
+    server._sandboxes_on = lambda field: owner
+
     # The provider's kind reaches the outcome policy (a refusal fails the attempt, an unrecorded create stops the run)
     # instead of every row being masked as a verifier error.
     with pytest.raises(NgFailureEvent) as error:
-        await server.verify(Request({"type": "http", "session": {SESSION_ID_KEY: "s"}}), body)
+        await server.verify(Request({"type": "http", "session": {SESSION_ID_KEY: "s"}}), _math_row())
     assert error.value.failure_kind == kind
     client.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [422, 503])
+async def test_a_downstream_refusal_fails_the_request_and_an_outage_masks_the_row(status, monkeypatch):
+    server, _ = _math_bridge(delegated=False)
+    refusal = ClientResponseError(request_info=MagicMock(), history=(), status=status, message="refused")
+    refusal.response_content = b'{"detail": "The verifier image cannot run the check\'s runtime"}'
+    monkeypatch.setattr(aga_app, "raise_for_status", AsyncMock(side_effect=refusal))
+    request = Request({"type": "http", "session": {SESSION_ID_KEY: "s"}})
+
+    if status == 422:
+        # Every retry repeats a refusal, so the attempt fails with the grader's reason rather than lose the row.
+        with pytest.raises(HTTPException) as error:
+            await server.verify(request, _math_row())
+        assert error.value.status_code == 422 and "cannot run" in error.value.detail
+    else:
+        result = await server.verify(request, _math_row())
+        assert result.mask_sample and result.failure_kind == "verifier_error"
