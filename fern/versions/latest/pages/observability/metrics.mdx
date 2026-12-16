@@ -221,7 +221,7 @@ async with resources_operation(self._semaphore, operation="verify", executor="su
 | `gym.resources.operation.queued` | Up/down counter | count | Operations waiting for their limit. |
 | `gym.resources.operation.active` | Up/down counter | count | Operations running inside their limit. |
 
-Every metric carries `nemo.gym.resources.operation` (`verify`, `tool`, `judge`, or `other`) and `nemo.gym.resources.executor` (`inline`, `thread`, `process`, `subprocess`, or `other`). They are recorded only while metrics are exported. `math_with_judge` uses this contract for its SymPy verifier subprocesses.
+Every metric carries `nemo.gym.resources.operation` (`verify`, `tool`, `judge`, or `other`) and `nemo.gym.resources.executor` (`inline`, `thread`, `process`, `subprocess`, or `other`). They are recorded only while metrics are exported. `math_with_judge` uses this contract for its Math-Verify checks (`verify`, executor `other`), each of which runs in a verifier sandbox the Environment Server lends it.
 
 ### Concurrency Limit Metrics
 
