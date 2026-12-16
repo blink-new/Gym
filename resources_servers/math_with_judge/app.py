@@ -75,7 +75,8 @@ _GRADER = Path(__file__).with_name("grading.py")
 # installs to the versions this server's lock installs (TestCheckRuntime keeps them equal), not to the whole server
 # environment, so an unrelated version bump keeps the runtime's directory and a runtime baked into the image matches.
 # PyPI ships antlr4-python3-runtime 4.9.3 only as source, and it is pure Python: the host builds it from the index,
-# so a host whose UV_DEFAULT_INDEX names a mirror needs no other network.
+# so a host whose UV_DEFAULT_INDEX names a mirror needs no other network. Its setup.py runs on this host, so its
+# constraint keeps the sdist's digest: uv refuses any other file a mirror serves under that version.
 LIBRARY_CHECK_RUNTIME = SandboxPythonRuntime(
     harness="math_with_judge_verifier",
     requirements=("math-verify", "antlr4-python3-runtime"),
@@ -86,7 +87,7 @@ LIBRARY_CHECK_RUNTIME = SandboxPythonRuntime(
         "latex2sympy2-extended==1.10.2",
         "sympy==1.14.0",
         "mpmath==1.3.0",
-        "antlr4-python3-runtime==4.9.3",
+        "antlr4-python3-runtime==4.9.3 --hash=sha256:f224469b4168294902bb1efa80a8bf7855f24c99aef99cbefc1bcd3cce77881b",
     ),
 )
 # The sandbox the Environment Server lent to the /verify request being served, if any.

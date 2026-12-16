@@ -8,9 +8,9 @@ pinned python-build-standalone CPython and checks its SHA-256, then installs the
 platform with ``uv`` into a separate site-packages archive. Packages are pinned to the versions installed in this
 Agent Server's environment, so the sandbox runs the versions the adapter is tested with, or to a lock the adapter
 passes when its harness is not the one installed with the server. Requirements given as
-direct URLs, such as a harness pinned to a commit, are built from source on the host; every other package must
-publish a wheel for the sandbox's platform. Both archives are cached on the host under ``sandbox_python`` in Gym's
-``cache_dir``.
+direct URLs, such as a harness pinned to a commit, and the packages a runtime names in ``source_built`` are built from
+source on the host; every other package must publish a wheel for the sandbox's platform. Both archives are cached on
+the host under ``sandbox_python`` in Gym's ``cache_dir``.
 
 In the sandbox, ``install_python_runtime.sh`` unpacks the archives in a private directory, checks that the runtime
 imports the harness, and renames it into place, so a concurrent seed never sees a partial runtime. The runtime

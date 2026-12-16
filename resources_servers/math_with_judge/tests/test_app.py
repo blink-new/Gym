@@ -21,6 +21,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tomllib
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -2280,7 +2281,7 @@ class TestCheckRuntime:
     def test_the_runtime_pins_math_verify_and_all_it_installs_at_this_servers_versions(self) -> None:
         # The sandbox must run what this server's own tests run; a lock bump of one of these fails here, not at /verify.
         runtime = math_with_judge_app.LIBRARY_CHECK_RUNTIME
-        pins = dict(pin.split("==") for pin in runtime.constraints or ())
+        pins = dict(pin.split()[0].split("==") for pin in runtime.constraints or ())
         closure, todo = set(), ["math-verify", "antlr4-python3-runtime"]
         while todo:
             name = canonicalize_name(todo.pop())
@@ -2294,6 +2295,11 @@ class TestCheckRuntime:
         # Built from the index, so a mirror in UV_DEFAULT_INDEX serves it: no direct URL to PyPI's file host.
         assert runtime.source_built == ("antlr4-python3-runtime",)
         assert not any("://" in requirement for requirement in runtime.requirements)
+        # The sdist that runs setup.py on this host is the one this server's own lock records.
+        lock = tomllib.loads(Path(math_with_judge_app.__file__).with_name("uv.lock").read_text())
+        (locked,) = [package for package in lock["package"] if package["name"] == "antlr4-python3-runtime"]
+        (antlr4,) = [pin for pin in runtime.constraints if pin.startswith("antlr4-python3-runtime==")]
+        assert antlr4 == f"antlr4-python3-runtime=={locked['version']} --hash={locked['sdist']['hash']}"
 
     def test_the_runtime_directory_ignores_other_packages_of_this_server(self, monkeypatch: MonkeyPatch) -> None:
         # Otherwise any unrelated bump moves the directory, and a runtime baked into the image stops matching.

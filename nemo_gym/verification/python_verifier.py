@@ -187,8 +187,9 @@ class PythonVerifier:
                 # A timeout carries no text of its own. Name it, and how a host without network gets the runtime.
                 cause = f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
                 raise VerifierRuntimeBuildError(
-                    f"building the verifier runtime on this host failed ({cause}). A host without network needs the "
-                    "runtime's archives under cache_dir/sandbox_python, or a verifier image with the runtime installed"
+                    f"building the verifier runtime on this host failed ({cause}). A host without network needs "
+                    "mirrors in UV_PYTHON_INSTALL_MIRROR and UV_DEFAULT_INDEX, the runtime's archives under "
+                    "cache_dir/sandbox_python, or a verifier image with the runtime installed"
                 ) from error
             await self.runtime.install(sandbox, timeout_s=timeout_s, platform=platform)
         except VerifierRuntimeBuildError:
