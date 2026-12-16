@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from aiohttp import ClientPayloadError
 from fastapi import HTTPException
 from math_verify.errors import TimeoutException
 from omegaconf import OmegaConf
@@ -2031,7 +2032,13 @@ class TestLentSandboxCheck:
 
     @mark.parametrize(
         "error",
-        [RuntimeError("requires uv on the host"), NotADirectoryError("invalid cache path"), TimeoutError()],
+        [
+            RuntimeError("requires uv on the host"),
+            NotADirectoryError("invalid cache path"),
+            TimeoutError(),
+            # A download cut short on the host, which is neither a RuntimeError nor an OSError.
+            ClientPayloadError("Response payload is not completed"),
+        ],
     )
     async def test_a_runtime_this_host_cannot_build_fails_the_request(
         self, server: LibraryJudgeMathResourcesServer, tmp_path: Path, monkeypatch: MonkeyPatch, error: Exception

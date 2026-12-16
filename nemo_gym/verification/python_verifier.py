@@ -183,7 +183,7 @@ class PythonVerifier:
                     await self.runtime.archives(platform)
             except SandboxRuntimeInstallError:
                 raise
-            except (RuntimeError, OSError) as error:
+            except Exception as error:
                 # A timeout carries no text of its own. Name it, and how a host without network gets the runtime.
                 cause = f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
                 raise VerifierRuntimeBuildError(
