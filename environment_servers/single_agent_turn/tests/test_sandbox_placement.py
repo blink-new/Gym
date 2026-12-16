@@ -112,6 +112,21 @@ async def test_an_offline_verifier_is_returned_after_each_episode_and_replaced_a
     assert provider.running() == []
 
 
+async def test_a_capped_single_use_verifier_may_resend_a_dropped_verify() -> None:
+    provider = _Provider()
+    server, client = _verifier_only_server(provider)
+    client.responses[0] = _seed_reply(
+        verifier_mode="separate",
+        verifier_group={"image": "grader:1", "workdir": "/grade", "max_concurrent_verifiers": 4},
+    )
+    result = await server.run_request(_request())
+    assert result.failure is None, result.failure
+    verify_options = next(kwargs for _, path, kwargs in client.calls if path == "/verify")
+    # It is never lent again, so a dropped /verify may be resent, as on the fresh path.
+    assert verify_options["_resend_after_disconnect"] is True
+    assert provider.running() == []
+
+
 @pytest.mark.parametrize("max_uses", [1, 16], ids=["fresh", "reused"])
 async def test_reverify_grades_the_saved_response_with_the_online_verifier(max_uses: int) -> None:
     provider = _Provider()

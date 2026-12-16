@@ -1637,7 +1637,8 @@ class SingleAgentTurnEnvironmentServer(BaseEnvironmentServer[SingleAgentTurnRequ
                 observations,
                 trajectory,
                 access,
-                pooled=use is not None,
+                # A single-use verifier is never lent again, so a dropped /verify may be resent as on the fresh path.
+                pooled=use is not None and use.max_uses > 1,
                 verify_headers=verify_headers,
                 saved_body=saved_body,
             )
