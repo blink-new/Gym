@@ -124,6 +124,36 @@ async def test_a_grade_waiting_at_the_cap_is_served_before_a_later_one() -> None
     assert lent == ["holder", "waiting", "later"] and len(owner.keys) == 1
 
 
+async def test_two_verifiers_returned_in_one_step_serve_the_woken_grade_and_the_one_behind_it() -> None:
+    owner = OwnedSandboxes(FakeSnapshotProvider(), state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60)
+    lent: list[str] = []
+    finish = {name: asyncio.Event() for name in ("first", "second", "woken", "later")}
+
+    async def grade(name: str) -> None:
+        async with pool.checkout(owner, spec, max_uses=8, max_live=2) as use:
+            lent.append(name)
+            await finish[name].wait()
+            use.reusable = True
+
+    holders = [asyncio.create_task(grade("first")), asyncio.create_task(grade("second"))]
+    await _settle()
+    woken = asyncio.create_task(grade("woken"))
+    await _settle()
+    # Both verifiers come back in one loop step, and a later grade arrives before the woken one runs.
+    finish["first"].set()
+    finish["second"].set()
+    later = asyncio.create_task(grade("later"))
+    await _settle()
+    # The second verifier serves the later grade now, not once the woken grade returns its own.
+    assert lent == ["first", "second", "woken", "later"]
+    finish["woken"].set()
+    finish["later"].set()
+    await asyncio.wait_for(asyncio.gather(*holders, woken, later), 5)
+    assert len(owner.keys) == 2
+
+
 async def test_shutdown_wakes_grades_waiting_at_the_cap() -> None:
     owner = OwnedSandboxes(FakeSnapshotProvider(), state_dir=None, server_name="grader")
     pool = VerifierSandboxPool()
@@ -139,3 +169,90 @@ async def test_shutdown_wakes_grades_waiting_at_the_cap() -> None:
         pool.close()
         with pytest.raises(RuntimeError, match="closed"):
             await asyncio.wait_for(waiting, 5)
+
+
+async def test_a_grade_cancelled_while_its_verifier_stops_still_stops_it_before_freeing_its_place() -> None:
+    stopping, finish = asyncio.Event(), asyncio.Event()
+
+    class SlowStop(FakeSnapshotProvider):
+        async def close(self, handle: SandboxHandle) -> None:
+            stopping.set()
+            await finish.wait()
+            await super().close(handle)
+
+    provider = SlowStop()
+    owner = OwnedSandboxes(provider, state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60)
+
+    async def masked() -> None:
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1):
+            pass  # Not marked reusable, so the checkout stops its verifier.
+
+    first = asyncio.create_task(masked())
+    await stopping.wait()
+    # asyncio.timeout cancels natively, which the owner's shield does not hold off.
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    waiting = asyncio.create_task(masked())
+    await _settle()
+    # The cancelled grade's verifier still counts until its stop finishes, so no second one starts.
+    assert not waiting.done() and len(provider.boxes) == 1
+    finish.set()
+    await asyncio.wait_for(waiting, 5)
+    assert owner.keys == [] and all(box["state"] == "stopped" for box in provider.boxes.values())
+
+
+@pytest.mark.parametrize("cancelled", [False, True], ids=["failed", "cancelled"])
+async def test_a_verifier_that_never_started_frees_its_place_under_the_cap(cancelled: bool) -> None:
+    starting, answer = asyncio.Event(), asyncio.Event()
+
+    class FirstStartFails(FakeSnapshotProvider):
+        async def create(self, spec: SandboxSpec) -> SandboxHandle:
+            if not starting.is_set():
+                starting.set()
+                await answer.wait()  # The owner lets a cancelled start finish before it moves on.
+                raise RuntimeError("the provider could not start it")
+            return await super().create(spec)
+
+    owner = OwnedSandboxes(FirstStartFails(), state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60)
+
+    async def grade() -> str:
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1) as use:
+            use.reusable = True
+            return use.key
+
+    first = asyncio.create_task(grade())
+    await starting.wait()
+    if cancelled:
+        first.cancel()
+        await asyncio.sleep(0)
+    answer.set()
+    with pytest.raises(asyncio.CancelledError if cancelled else RuntimeError):
+        await first
+    # Its place is free again: the next grade starts a verifier instead of waiting for one that never started.
+    assert await asyncio.wait_for(grade(), 5) in owner.keys
+
+
+async def test_grades_waiting_at_the_cap_are_served_in_arrival_order() -> None:
+    owner = OwnedSandboxes(FakeSnapshotProvider(), state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60)
+    served: list[int] = []
+
+    async def grade(index: int) -> None:
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1) as use:
+            served.append(index)
+            use.reusable = True
+
+    async with pool.checkout(owner, spec, max_uses=8, max_live=1) as held:
+        waiting = []
+        for index in range(3):
+            waiting.append(asyncio.create_task(grade(index)))
+            await _settle()
+        held.reusable = True
+    await asyncio.wait_for(asyncio.gather(*waiting), 5)
+    assert served == [0, 1, 2]

@@ -105,6 +105,7 @@ class VerifierSandboxPool:
                     # Remove before awaiting so another request cannot take the same sandbox.
                     self._idle.remove(use)
                     if monotonic() < use.expires_at and owner.get(use.key) is use.sandbox:
+                        self._pass_on(kind, max_live)
                         return use
                     await self._retire_use(owner, use)
                     arriving = False
@@ -115,6 +116,7 @@ class VerifierSandboxPool:
             arriving = False
         # Live while the provider starts it, so concurrent checkouts cannot pass the cap.
         self._live.append(kind)
+        self._pass_on(kind, max_live)
         key = f"verifier/{token_hex(16)}"
         expires_at = monotonic() + spec.ttl_s if spec.ttl_s is not None else float("inf")
         try:
@@ -148,15 +150,36 @@ class VerifierSandboxPool:
                 waiter.set_result(None)
                 return
 
+    def _pass_on(self, kind: _Kind, max_live: int | None) -> None:
+        """Wake the next waiting checkout if more is free than the checkouts woken ahead of it will take.
+
+        Two verifiers can come back in one loop step while one checkout waits: the second wakes nobody, and a checkout
+        that arrives before the woken one runs lines up behind it, so without this the second would sit unused.
+        """
+        if max_live is None:
+            return
+        free = max_live - self._live.count(kind) + sum((entry.spec, entry.max_uses) == kind for entry in self._idle)
+        for waiting, waiter in self._waiters:
+            if free <= 0:
+                return
+            if waiting == kind:
+                if not waiter.done():
+                    waiter.set_result(None)
+                    return
+                free -= 1
+
     def _release(self, kind: _Kind) -> None:
         self._live.remove(kind)
         self._wake(kind)
 
     async def _retire_use(self, owner: _SandboxOwner, use: VerifierSandboxUse) -> None:
-        try:
-            await _retire(owner, use.key)
-        finally:
-            self._release((use.spec, use.max_uses))
+        # A native cancellation (asyncio.timeout) passes the owner's shield and would cut the provider's stop short,
+        # leaving the container running after its place was freed. The stop finishes in its own task and frees the
+        # place only then.
+        kind = (use.spec, use.max_uses)
+        stop = asyncio.ensure_future(_retire(owner, use.key))
+        stop.add_done_callback(lambda _: self._release(kind))
+        await asyncio.shield(stop)
 
 
 async def _retire(owner: _SandboxOwner, key: str) -> None:
