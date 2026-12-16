@@ -74,15 +74,12 @@ _GRADER = Path(__file__).with_name("grading.py")
 # The check's private Python in the verifier's sandbox, built on this host. It pins Math-Verify and everything it
 # installs to the versions this server's lock installs (TestCheckRuntime keeps them equal), not to the whole server
 # environment, so an unrelated version bump keeps the runtime's directory and a runtime baked into the image matches.
-# PyPI ships antlr4-python3-runtime 4.9.3 only as source: a direct URL is the one kind of requirement the runtime
-# builds on this host, and it is pure Python.
+# PyPI ships antlr4-python3-runtime 4.9.3 only as source, and it is pure Python: the host builds it from the index,
+# so a host whose UV_DEFAULT_INDEX names a mirror needs no other network.
 LIBRARY_CHECK_RUNTIME = SandboxPythonRuntime(
     harness="math_with_judge_verifier",
-    requirements=(
-        "math-verify",
-        "antlr4-python3-runtime @ https://files.pythonhosted.org/packages/3e/38/7859ff46355f76f8d19459005ca000b6e7012f2f1ca597746cbcd1fbfe5e/"
-        "antlr4-python3-runtime-4.9.3.tar.gz#sha256=f224469b4168294902bb1efa80a8bf7855f24c99aef99cbefc1bcd3cce77881b",
-    ),
+    requirements=("math-verify", "antlr4-python3-runtime"),
+    source_built=("antlr4-python3-runtime",),
     import_check="import math_verify, latex2sympy2_extended, sympy",
     constraints=(
         "math-verify==0.8.0",

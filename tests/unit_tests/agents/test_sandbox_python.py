@@ -260,6 +260,22 @@ async def test_the_host_installs_wheels_for_the_sandbox_platform(host, tmp_path)
     ]
 
 
+async def test_a_named_source_build_comes_from_the_index(host) -> None:
+    # A mirror in UV_DEFAULT_INDEX serves it, where a direct URL would still need the internet.
+    runtime = SandboxPythonRuntime(
+        harness="grader", requirements=("lib", "sdist-only"), import_check="import lib", source_built=("sdist-only",)
+    )
+
+    await runtime._site_packages_archive(SandboxPlatform("x86_64", "gnu", 40))
+
+    argv = host.installs[-1].argv
+    assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--no-binary"] == ["sdist-only"]
+    assert argv[argv.index("--only-binary") + 1] == ":all:"
+    assert argv[-2:] == ["lib", "sdist-only"]
+    unnamed = SandboxPythonRuntime(harness="grader", requirements=("lib", "sdist-only"), import_check="import lib")
+    assert runtime.directory != unnamed.directory
+
+
 async def test_concurrent_cold_seeds_share_one_build_and_a_failed_build_is_retried(host) -> None:
     runtime = SandboxPythonRuntime(harness="stirrup", requirements=("stirrup==0.1.12",), import_check="import x")
     platform = SandboxPlatform("x86_64", "gnu", 35)

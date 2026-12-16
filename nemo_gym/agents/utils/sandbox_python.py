@@ -312,7 +312,8 @@ class SandboxPythonRuntime:
     ``"import run_agent, mcp"``. ``overrides`` are the uv overrides the adapter's own environment is installed with,
     such as the lines of its ``overrides.txt``. ``constraints`` pins the runtime's packages instead of this Agent
     Server's environment, for a harness whose versions differ from the ones the server itself runs, such as the lines
-    of a ``uv pip compile`` lock of ``requirements``.
+    of a ``uv pip compile`` lock of ``requirements``. ``source_built`` names requirements the index publishes only as
+    source; the host builds them from the index, or the mirror ``UV_DEFAULT_INDEX`` names, as it builds direct URLs.
     """
 
     harness: str
@@ -321,6 +322,7 @@ class SandboxPythonRuntime:
     python_version: str = PYTHON_VERSION
     overrides: tuple[str, ...] = ()
     constraints: tuple[str, ...] | None = None
+    source_built: tuple[str, ...] = ()
 
     @property
     def pins(self) -> tuple[str, ...]:
@@ -337,6 +339,9 @@ class SandboxPythonRuntime:
         exactly those versions. The adapter may keep its own harness files here, beside ``python/``.
         """
         inputs = [self.python_version, _PYTHON_RELEASE, self.requirements, self.overrides, self.pins]
+        if self.source_built:
+            # Only a runtime that names any keeps the key it had before the field existed.
+            inputs.append(self.source_built)
         key = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()[:16]
         return f"/tmp/nemo-gym-{self.harness}-runtime-{key}"
 
@@ -482,7 +487,7 @@ class SandboxPythonRuntime:
                 overrides = scratch / "overrides.txt"
                 overrides.write_text("".join(f"{line}\n" for line in self.overrides))
                 argv += ["--overrides", str(overrides)]
-            for name in _source_built(self.requirements):
+            for name in (*_source_built(self.requirements), *self.source_built):
                 argv += ["--no-binary", name]
             await _run_uv_install([*argv, *self.requirements], cwd=scratch)
             archive = scratch / "site-packages.tar.gz"

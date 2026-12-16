@@ -2029,7 +2029,10 @@ class TestLentSandboxCheck:
         assert (response.reward, response.mask_sample, response.failure_kind) == (0.0, True, failure_kind)
         assert sandbox.disconnected == (borrow_error is None)
 
-    @mark.parametrize("error", [RuntimeError("requires uv on the host"), NotADirectoryError("invalid cache path")])
+    @mark.parametrize(
+        "error",
+        [RuntimeError("requires uv on the host"), NotADirectoryError("invalid cache path"), TimeoutError()],
+    )
     async def test_a_runtime_this_host_cannot_build_fails_the_request(
         self, server: LibraryJudgeMathResourcesServer, tmp_path: Path, monkeypatch: MonkeyPatch, error: Exception
     ) -> None:
@@ -2039,8 +2042,11 @@ class TestLentSandboxCheck:
         runtime = _InstalledRuntime(installed=False, build_error=error)
         monkeypatch.setattr(server._python_verifier, "runtime", runtime)
 
-        with raises(python_verifier.VerifierRuntimeBuildError, match=str(error)):
+        with raises(python_verifier.VerifierRuntimeBuildError) as raised:
             await server.verify(self._request("\\boxed{4}"))
+        # A download that hangs ends in a TimeoutError with no text: the reason still names it and the remedy.
+        assert f"({type(error).__name__}" in str(raised.value) and str(error) in str(raised.value)
+        assert "cache_dir/sandbox_python" in str(raised.value)
         assert not runtime.installed and sandbox.disconnected
 
     async def test_candidate_and_reference_timeouts_in_the_sandbox_mask_the_sample(
@@ -2278,8 +2284,9 @@ class TestCheckRuntime:
         assert {canonicalize_name(name): version for name, version in pins.items()} == {
             name: importlib.metadata.version(name) for name in closure
         }
-        (antlr4,) = [requirement for requirement in runtime.requirements if requirement.startswith("antlr4")]
-        assert f"/antlr4-python3-runtime-{pins['antlr4-python3-runtime']}.tar.gz#" in antlr4
+        # Built from the index, so a mirror in UV_DEFAULT_INDEX serves it: no direct URL to PyPI's file host.
+        assert runtime.source_built == ("antlr4-python3-runtime",)
+        assert not any("://" in requirement for requirement in runtime.requirements)
 
     def test_the_runtime_directory_ignores_other_packages_of_this_server(self, monkeypatch: MonkeyPatch) -> None:
         # Otherwise any unrelated bump moves the directory, and a runtime baked into the image stops matching.

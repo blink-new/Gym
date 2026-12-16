@@ -31,6 +31,18 @@ Select a provider named `sandbox` that enforces `no_network`, such as Docker or 
 For saved answers, run `gym eval reverify` with the same Environment Server configuration. It lends the
 verifier sandbox for the saved response and skips agent execution. A direct `/verify` call must supply a loan.
 
+The first check on a host builds the check's Python runtime on the Resources Server host, which takes a few seconds.
+It downloads the pinned CPython from GitHub, or from the HTTP(S) mirror in `UV_PYTHON_INSTALL_MIRROR`, and installs
+Math-Verify with `uv` from the package index, or from the mirror in `UV_DEFAULT_INDEX`. Both archives stay under
+`cache_dir/sandbox_python/` and are uploaded into each new verifier sandbox. A host without network needs one of:
+
+- both mirrors;
+- a copy of `cache_dir/sandbox_python/` from a host with network that ran the same Gym version and verifier image;
+- a `verifier_sandbox_image` with the runtime already installed at `LIBRARY_CHECK_RUNTIME.directory` (see `app.py`),
+  so nothing is built or uploaded.
+
+Otherwise every check fails as a retryable infrastructure failure.
+
 The OpenMathReasoning download below and `--download` under "Prepare for trajectory collection" fetch from the
 GitLab model registry. They need the `mlflow` extra (`uv sync --extra mlflow`) and `mlflow_tracking_uri` and
 `mlflow_tracking_token` in `env.yaml`.
