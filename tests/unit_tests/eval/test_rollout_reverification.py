@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import orjson
 import pytest
+from aiohttp import ClientResponseError
 from pydantic import ValidationError
 
 from nemo_gym.artifacts.rollout_rows import NG_DISPATCH_DRAINED_KEY
@@ -2056,6 +2057,24 @@ class TestRunVerificationPayloads:
 
         with pytest.raises(RuntimeError, match="HTTP 500"):
             await self._collect(_run_verification_payloads([row]))
+
+    @pytest.mark.parametrize("loc", [["body", "ng_sandbox_access"], ["body", "question"]], ids=["loan", "other"])
+    async def test_a_refusal_for_a_missing_sandbox_loan_says_to_pass_the_pairing(
+        self, monkeypatch: pytest.MonkeyPatch, loc: list[str]
+    ) -> None:
+        row = self._make_row("agent_a")
+        mock_client = MagicMock()
+        mock_client.global_config_dict = {}
+        mock_client.post = AsyncMock(return_value=MagicMock())
+        refusal = ClientResponseError(request_info=MagicMock(), history=(), status=422)
+        refusal.response_content = orjson.dumps({"detail": [{"type": "missing", "loc": loc, "msg": "Field required"}]})
+        self._patch(monkeypatch, mock_client, {"agent_a": "rs_a"}, raise_for_status_side_effect=refusal)
+
+        # Only the loan's refusal means a resources-only config; any other 422 stays the verifier's own reply.
+        with pytest.raises(ConfigError if loc[1] == "ng_sandbox_access" else ClientResponseError) as raised:
+            await self._collect(_run_verification_payloads([row]))
+        if loc[1] == "ng_sandbox_access":
+            assert "sandbox provider" in str(raised.value) and "'rs_a'" in str(raised.value)
 
     async def test_no_debug_output_when_debug_is_disabled(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture

@@ -498,6 +498,19 @@ def _response_has_function_calls(row: Dict[str, Any]) -> bool:
 # ---------------------------------------------------------------------------
 # Function used to summarize the debug information for a failed verification
 # ---------------------------------------------------------------------------
+def _refused_for_lack_of_a_sandbox_loan(error: BaseException) -> bool:
+    """Whether a /verify refusal is FastAPI's missing-field 422 for the sandbox loan its verifier requires."""
+    if getattr(error, "status", None) != 422:
+        return False
+    try:
+        detail = orjson.loads(getattr(error, "response_content", None) or b"")["detail"]
+    except (orjson.JSONDecodeError, KeyError, TypeError):
+        return False
+    return isinstance(detail, list) and any(
+        isinstance(item, dict) and item.get("loc") == ["body", NG_SANDBOX_ACCESS_KEY] for item in detail
+    )
+
+
 def _rollout_verify_debug_summary(row: Dict[str, Any], resources_server_name: str) -> Dict[str, Any]:
     summary = {
         TASK_INDEX_KEY_NAME: row.get(TASK_INDEX_KEY_NAME),
@@ -1107,7 +1120,7 @@ def _run_verification_payloads(
                             res
                         )  # this code works similarly to the rollout collection code, so *_failures.jsonl is empty now
                     # IMO we need another task to unify dealing with failed cases (and writing to the *_failures.jsonl file if needed)
-                    except Exception:
+                    except Exception as error:
                         if is_global_aiohttp_client_request_debug_enabled():
                             print(
                                 "[rollout_reverification] /verify failed "
@@ -1115,6 +1128,13 @@ def _run_verification_payloads(
                                 f"row={json.dumps(_rollout_verify_debug_summary(row, rs_name), sort_keys=True)}",
                                 flush=True,
                             )
+                        if path == "/verify" and _refused_for_lack_of_a_sandbox_loan(error):
+                            raise ConfigError(
+                                f"reverify: resources server {server_name!r} grades only in a sandbox an Environment "
+                                "Server lends it, and the config pairs it with none. Pass the configuration that pairs "
+                                "it (for example its benchmark's config) and a sandbox provider, such as "
+                                "nemo_gym/sandbox/providers/docker/configs/docker.yaml."
+                            ) from error
                         raise
                     result = await get_response_json(res)
                     # As collection saves a dispatch reply's report: failures this /verify observed, such as a judge attempt
