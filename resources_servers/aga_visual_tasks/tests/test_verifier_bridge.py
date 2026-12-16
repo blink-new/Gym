@@ -3,15 +3,19 @@
 """Exercise the bridge's typed boundary against the original HTTP graders."""
 
 import shutil
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from starlette.requests import Request
 
-from nemo_gym.client import ServerClient
-from nemo_gym.core import NeMoGymResponse
-from resources_servers.aga_visual_tasks.app import Verify
+from nemo_gym.client import SESSION_ID_KEY, ServerClient
+from nemo_gym.core import PROVIDER_REQUEST_REJECTED, NeMoGymResponse, NgFailureEvent
+from nemo_gym.core.failure_kinds import PROVIDER_CREATE_UNRECORDED
+from nemo_gym.sandbox import sandbox_failure
+from nemo_gym.server_runtime import OwnedSandboxes
+from resources_servers.aga_visual_tasks.app import Config, ResourcesServer, Verify
 from resources_servers.aga_visual_tasks.verifier_fixture import fixture_grading_body
 from resources_servers.math_with_judge.app import (
     LibraryJudgeMathResourcesServer,
@@ -96,3 +100,58 @@ async def test_private_grader_fields_survive_bridge_http(grader, correct):
     assert reply.status_code == 200, reply.text
     assert reply.json()["reward"] == float(correct)
     client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [PROVIDER_REQUEST_REJECTED, PROVIDER_CREATE_UNRECORDED])
+async def test_a_refused_delegated_verifier_sandbox_keeps_its_failure_kind(kind):
+    config = Config(
+        name="aga",
+        host="127.0.0.1",
+        port=1,
+        entrypoint="",
+        sandbox_provider="sandbox",
+        sandbox_image=None,
+        image_root="/images",
+        resources_server_by_agent={"math_with_judge_simple_agent": "aga_math_with_judge"},
+        delegated_verifier_sandbox={
+            "targets": ["aga_math_with_judge"],
+            "provider": "sandbox",
+            "image": "python:3.13-slim",
+            "ttl_s": 60,
+        },
+    )
+    client = MagicMock(spec=ServerClient)
+    client.post = AsyncMock()
+    server = ResourcesServer(config=config, server_client=client)
+    owner = MagicMock(spec=OwnedSandboxes)
+    owner.create = AsyncMock(
+        side_effect=sandbox_failure(operation="create", failure_kind=kind, provider="fake", reason="refused")
+    )
+    owner.stop = AsyncMock()
+    server._sandboxes_on = lambda field: owner
+    body = Verify.model_validate(
+        {
+            "responses_create_params": {"input": []},
+            "response": NeMoGymResponse(
+                id="r",
+                created_at=0,
+                model="m",
+                object="response",
+                parallel_tool_calls=False,
+                tool_choice="auto",
+                tools=[],
+                output=[],
+            ).model_dump(mode="json"),
+            "image_tools_base_agent_ref": {"type": "responses_api_agents", "name": "math_with_judge_simple_agent"},
+            "question": "2+2",
+            "expected_answer": "4",
+        }
+    )
+
+    # The provider's kind reaches the outcome policy (a refusal fails the attempt, an unrecorded create stops the run)
+    # instead of every row being masked as a verifier error.
+    with pytest.raises(NgFailureEvent) as error:
+        await server.verify(Request({"type": "http", "session": {SESSION_ID_KEY: "s"}}), body)
+    assert error.value.failure_kind == kind
+    client.post.assert_not_awaited()

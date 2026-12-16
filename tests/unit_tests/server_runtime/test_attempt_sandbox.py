@@ -17,7 +17,7 @@ from pydantic import BaseModel, ValidationError
 from nemo_gym.client.server_client import ServerClient
 from nemo_gym.config.config_types import AggregateMetrics, AggregateMetricsRequest
 from nemo_gym.core.episode_types import BaseEpisodeRequest, BaseEpisodeResponse, EpisodeId, MaterializedTask, TaskId
-from nemo_gym.core.failure_kinds import PROVIDER_REQUEST_REJECTED, PROVIDER_SETUP_FAILED
+from nemo_gym.core.failure_kinds import PROVIDER_CREATE_UNRECORDED, PROVIDER_REQUEST_REJECTED, PROVIDER_SETUP_FAILED
 from nemo_gym.core.typed_exceptions import NgFailureEvent
 from nemo_gym.sandbox.access import SandboxAccess
 from nemo_gym.sandbox.failures import sandbox_failure
@@ -771,6 +771,32 @@ async def test_a_provider_that_refuses_the_sandbox_request_fails_the_attempt_for
     assert _refusal(error) == ("seed", True)
     assert error.value.failure_kind == PROVIDER_REQUEST_REJECTED
     assert "no egress allow list" in error.value.failure_reason
+    assert provider.running() == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "terminal"),
+    [(PROVIDER_REQUEST_REJECTED, True), (PROVIDER_CREATE_UNRECORDED, False), (None, False)],
+)
+async def test_a_reusable_verifier_that_cannot_start_keeps_the_providers_failure_kind(kind, terminal) -> None:
+    provider = _Provider()
+    server = _server(provider)
+    group = SandboxGroupSpec(image="python:3.13-slim", workdir="/workspace", max_verifier_uses=16)
+    attempt, _ = await server.seed_attempt_sandbox(_request(), key="a", verifier_mode="separate", verifier_group=group)
+    provider.fail_create = (
+        SandboxCreateError("provider unreachable")
+        if kind is None
+        else sandbox_failure(operation="create", failure_kind=kind, provider=provider.name, reason="refused")
+    )
+
+    with pytest.raises(NgFailureEvent) as error:
+        async with server.verifier_checkout(_request(), attempt, partial_response="kept"):
+            pytest.fail("a verifier that cannot start is never lent")
+
+    # As start_attempt_sandbox does: a refusal is final, and the provider's kind reaches the outcome policy.
+    assert _refusal(error) == ("verification", terminal)
+    assert error.value.failure_kind == (kind or PROVIDER_SETUP_FAILED)
+    assert error.value.episode_evidence == {"partial_response": "kept"}
     assert provider.running() == []
 
 

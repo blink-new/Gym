@@ -12,7 +12,7 @@ from fastapi import FastAPI, Request
 from pydantic import ConfigDict, Field, PrivateAttr
 
 from nemo_gym.client import SESSION_ID_KEY, get_response_json, raise_for_status
-from nemo_gym.core import TaskId
+from nemo_gym.core import NgFailureEvent, TaskId
 from nemo_gym.sandbox import SandboxAccess, SandboxConfig
 from nemo_gym.server_runtime import (
     BaseResourcesServerConfig,
@@ -181,6 +181,9 @@ class ResourcesServer(SimpleResourcesServer):
                         )
                     )
                 return Result(**(body.model_dump() | {"reward": float(scored["reward"])}))
+            except NgFailureEvent:
+                # A typed failure, such as the provider refusing the delegated verifier sandbox, keeps its kind.
+                raise
             except Exception as error:
                 return Result(
                     **(

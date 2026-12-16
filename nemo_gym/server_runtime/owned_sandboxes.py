@@ -511,8 +511,8 @@ def is_sandbox_config_error(error: BaseException) -> bool:
     """Whether a sandbox failed to start on its configuration, a missing dependency or the provider's typed refusal of
     the request, which every retry repeats.
 
-    The Environment Server fails an attempt on such an error for good, and so does a Resources Server that starts its
-    own verifier sandbox. Any other failure to start one, such as an unreachable provider, may pass on a retry.
+    The Environment Server fails an attempt on such an error for good, whether the sandbox is the agent's or a
+    verifier's. Any other failure to start one, such as an unreachable provider, may pass on a retry.
     """
     return (
         isinstance(error, (ConfigError, ValueError, ImportError, SandboxProviderOptionTypeError))
