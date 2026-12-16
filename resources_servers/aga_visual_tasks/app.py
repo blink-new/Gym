@@ -3,17 +3,15 @@
 """Lend the original AGA task its image workspace and grade the final answer with the original graders."""
 
 import hashlib
-import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar
 
-from aiohttp import ClientResponseError
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import ConfigDict, Field, PrivateAttr
 
-from nemo_gym.client import SESSION_ID_KEY, get_response_json, raise_for_status
+from nemo_gym.client import SESSION_ID_KEY, get_response_json
 from nemo_gym.core import NgFailureEvent, TaskId
 from nemo_gym.sandbox import SandboxAccess, SandboxConfig
 from nemo_gym.server_runtime import (
@@ -27,13 +25,13 @@ from nemo_gym.server_runtime import (
     ResourcesSessionConflictError,
     ReverifyMode,
     SimpleResourcesServer,
-    is_retryable_dependency_status,
     lost_session_verification,
 )
 from nemo_gym.server_runtime.sandbox_lending import (
     DELEGATED_VERIFIER_SANDBOX_BLOCKS,
     DelegatedVerifierSandboxConfig,
     delegated_verify_body,
+    raise_for_delegated_verify,
 )
 from nemo_gym.utils import is_nemo_gym_fastapi_entrypoint
 from resources_servers.aga_visual_tasks.final_answer import final_answer
@@ -169,7 +167,7 @@ class ResourcesServer(SimpleResourcesServer):
                     resource, scoring_body, config=self.config.delegated_verifier_sandbox, owner_for=self._sandboxes_on
                 ) as payload:
                     reply = await self.server_client.post(server_name=resource, url_path="/verify", json=payload)
-                    await raise_for_status(reply)
+                    await raise_for_delegated_verify(reply, grader=resource)
                     scored = await get_response_json(reply)
                 if scored.get("mask_sample"):
                     return Result(
@@ -184,14 +182,11 @@ class ResourcesServer(SimpleResourcesServer):
                         )
                     )
                 return Result(**(body.model_dump() | {"reward": float(scored["reward"])}))
-            except NgFailureEvent:
-                # A typed failure, such as the provider refusing the delegated verifier sandbox, keeps its kind.
+            except (NgFailureEvent, HTTPException):
+                # A typed failure, such as the provider refusing the delegated verifier sandbox, keeps its kind, and the
+                # downstream grader's own refusal fails the request: every retry would repeat either.
                 raise
             except Exception as error:
-                if isinstance(error, ClientResponseError) and not is_retryable_dependency_status(error.status):
-                    # The downstream grader refused the request itself, such as a runtime its image cannot run: every
-                    # retry repeats it, so the attempt fails with its reason instead of the row being masked.
-                    raise HTTPException(error.status, _downstream_detail(error)) from error
                 return Result(
                     **(
                         body.model_dump()
@@ -203,14 +198,6 @@ class ResourcesServer(SimpleResourcesServer):
                         }
                     )
                 )
-
-
-def _downstream_detail(error: ClientResponseError) -> Any:
-    """The downstream grader's own reason for refusing a request, as its reply gave it."""
-    try:
-        return json.loads(getattr(error, "response_content", None) or b"")["detail"]
-    except (ValueError, KeyError, TypeError):
-        return f"the downstream grader refused the request: {error.status} {error.message}"
 
 
 def __getattr__(name: str) -> Any:

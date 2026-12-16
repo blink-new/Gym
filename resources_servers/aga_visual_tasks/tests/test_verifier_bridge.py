@@ -15,8 +15,7 @@ from nemo_gym.client import SESSION_ID_KEY, ServerClient
 from nemo_gym.core import PROVIDER_REQUEST_REJECTED, NeMoGymResponse, NgFailureEvent
 from nemo_gym.core.failure_kinds import PROVIDER_CREATE_UNRECORDED
 from nemo_gym.sandbox import sandbox_failure
-from nemo_gym.server_runtime import OwnedSandboxes
-from resources_servers.aga_visual_tasks import app as aga_app
+from nemo_gym.server_runtime import OwnedSandboxes, sandbox_lending
 from resources_servers.aga_visual_tasks.app import Config, ResourcesServer, Verify
 from resources_servers.aga_visual_tasks.verifier_fixture import fixture_grading_body
 from resources_servers.math_with_judge.app import (
@@ -171,7 +170,7 @@ async def test_a_downstream_refusal_fails_the_request_and_an_outage_masks_the_ro
     server, _ = _math_bridge(delegated=False)
     refusal = ClientResponseError(request_info=MagicMock(), history=(), status=status, message="refused")
     refusal.response_content = b'{"detail": "The verifier image cannot run the check\'s runtime"}'
-    monkeypatch.setattr(aga_app, "raise_for_status", AsyncMock(side_effect=refusal))
+    monkeypatch.setattr(sandbox_lending, "raise_for_status", AsyncMock(side_effect=refusal))
     request = Request({"type": "http", "session": {SESSION_ID_KEY: "s"}})
 
     if status == 422:

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import anyio
 import pytest
+from aiohttp import ClientResponseError
 from fastapi import HTTPException
 
 from nemo_gym.core.episode_types import TaskId
@@ -773,3 +774,32 @@ async def test_delegated_verification_stops_only_its_own_group_and_strips_caller
     assert len(set(keys)) == 3
     assert keys == [call.args[0] for call in owner.stop.await_args_list]
     assert config.network == "no_network" and incoming["ng_sandbox_access"] == {"id": "caller-owned"}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "reason"),
+    [
+        (422, b'{"detail": "The verifier image cannot run the check\'s runtime"}', "cannot run the check's runtime"),
+        (422, b'{"detail": [{"loc": ["body", "ng_sandbox_access"]}]}', "ng_sandbox_access"),
+        (404, b"not json", "Not Found"),
+        (503, b'{"detail": "busy"}', None),
+    ],
+    ids=["refusal", "listed-detail", "non-json", "outage"],
+)
+async def test_a_downstream_graders_refusal_fails_the_request_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: bytes, reason: str | None
+) -> None:
+    failure = ClientResponseError(request_info=MagicMock(), history=(), status=status, message="Not Found")
+    failure.response_content = body
+    monkeypatch.setattr(sandbox_lending, "raise_for_status", AsyncMock(side_effect=failure))
+
+    if reason is None:
+        # An outage stays the original error, which the caller retries.
+        with pytest.raises(ClientResponseError):
+            await sandbox_lending.raise_for_delegated_verify(MagicMock(), grader="math")
+        return
+    # Every retry would repeat a refusal, so the caller fails with the grader's status and reason.
+    with pytest.raises(HTTPException) as raised:
+        await sandbox_lending.raise_for_delegated_verify(MagicMock(), grader="math")
+    assert raised.value.status_code == status
+    assert "'math' refused the request" in raised.value.detail and reason in raised.value.detail

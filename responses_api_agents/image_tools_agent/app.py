@@ -30,6 +30,7 @@ from nemo_gym.server_runtime.sandbox_lending import (
     DELEGATED_VERIFIER_SANDBOX_BLOCKS,
     DelegatedVerifierSandboxConfig,
     delegated_verify_body,
+    raise_for_delegated_verify,
 )
 from nemo_gym.utils import is_nemo_gym_fastapi_entrypoint
 from resources_servers.image_tools import (
@@ -372,7 +373,7 @@ class ImageToolsAgent(SimpleResponsesAPIAgent):
             verify_response = await self.server_client.post(
                 server_name=resource_name, url_path="/verify", json=payload, cookies=resource_cookies
             )
-            await raise_for_status(verify_response)
+            await raise_for_delegated_verify(verify_response, grader=resource_name)
             verify_response_json = await get_response_json(verify_response)
 
         if "reward" not in verify_response_json:

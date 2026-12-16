@@ -4,6 +4,7 @@
 """The sandboxes a resources server lends to a harness, one per resources session."""
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -12,9 +13,11 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import anyio
+from aiohttp import ClientResponseError
 from fastapi import HTTPException
 from pydantic import Field
 
+from nemo_gym.client.http_client import raise_for_status
 from nemo_gym.client.server_client import get_server_url
 from nemo_gym.config.global_config import get_global_config_dict
 from nemo_gym.core.episode_types import TaskId
@@ -22,6 +25,7 @@ from nemo_gym.sandbox.access import DirectSandboxConnection, SandboxAccess
 from nemo_gym.sandbox.api import STOP_TIMEOUT_S, AsyncSandbox
 from nemo_gym.sandbox.config import SandboxConfig, resolve_provider_config
 from nemo_gym.server_runtime.attempt_sandbox import VerifierSandboxConfig
+from nemo_gym.server_runtime.base_environment_server import is_retryable_dependency_status
 from nemo_gym.server_runtime.base_resources_server import NG_SANDBOX_ACCESS_KEY, ResourcesSeedRejectedError
 from nemo_gym.server_runtime.owned_sandboxes import OwnedSandboxes
 from nemo_gym.utils.network_policy import restricted_network_policy
@@ -78,6 +82,27 @@ async def delegated_verify_body(
             await owner.stop(key)
         except Exception:
             LOGGER.warning("The delegated verifier sandbox %s could not be stopped", key, exc_info=True)
+
+
+async def raise_for_delegated_verify(response: Any, *, grader: str) -> None:
+    """Raise for a downstream grader's failed ``/verify`` reply.
+
+    A refusal that every retry repeats, a 4xx other than 408, 425 and 429, such as a runtime the grader's image cannot
+    run, becomes an ``HTTPException`` with the grader's status and reason, so the caller fails the attempt for good.
+    Any other failure raises as ``raise_for_status`` does.
+    """
+    try:
+        await raise_for_status(response)
+    except ClientResponseError as error:
+        if is_retryable_dependency_status(error.status):
+            raise
+        try:
+            reason = json.loads(getattr(error, "response_content", None) or b"")["detail"]
+        except (ValueError, KeyError, TypeError):
+            reason = error.message
+        if not isinstance(reason, str):
+            reason = json.dumps(reason)
+        raise HTTPException(error.status, f"the downstream grader {grader!r} refused the request: {reason}") from error
 
 
 class LentSandboxes:

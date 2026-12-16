@@ -8,11 +8,14 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import ClientResponseError
+from fastapi import HTTPException
 from PIL import Image
 from starlette.responses import Response
 
 from nemo_gym.client import ServerClient
 from nemo_gym.config import ModelServerRef, ResourcesServerRef
+from nemo_gym.server_runtime import OwnedSandboxes, sandbox_lending
 from resources_servers.image_tools import (
     has_malformed_image_tool_markup,
 )
@@ -358,3 +361,59 @@ async def test_image_tools_agent_sums_usage_and_details_across_calls(
     assert server_client.post.await_count == 2
     expected = expected | {"input_tokens_details": expected["input_tokens_details"] | {"cache_write_tokens": None}}
     assert result.usage.model_dump(mode="json") == expected
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_refusal_fails_the_run_and_stops_the_delegated_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = ImageToolsAgentConfig(
+        host="localhost",
+        port=10001,
+        entrypoint="app.py",
+        name="image_tools_simple_agent",
+        model_server=ModelServerRef(type="responses_api_models", name="policy_model"),
+        resource_servers_by_agent={
+            "math_with_judge_simple_agent": ResourcesServerRef(type="resources_servers", name="math_with_judge")
+        },
+        crop_dir=str(tmp_path / "crops"),
+        delegated_verifier_sandbox={
+            "targets": ["math_with_judge"],
+            "provider": "sandbox",
+            "image": "python:3.13-slim",
+            "ttl_s": 60,
+        },
+    )
+
+    async def post(*, server_name: str, url_path: str, **kwargs: Any) -> Any:
+        if url_path == "/seed_session":
+            return _FakeClientResponse({})
+        if server_name == "policy_model":
+            final = _assistant_response(
+                response_id="final", text="\\boxed{4}", prompt_token_ids=[1], generation_token_ids=[2]
+            )
+            return _FakeClientResponse(final)
+        return MagicMock()
+
+    server_client = MagicMock(spec=ServerClient)
+    server_client.post = AsyncMock(side_effect=post)
+    server_client.global_config_dict = {"token_id_capture": {"enabled": False}, "observability_enabled": False}
+    agent = ImageToolsAgent(config=config, server_client=server_client)
+    owner = MagicMock(spec=OwnedSandboxes)
+    owner.create, owner.access, owner.stop = AsyncMock(), AsyncMock(), AsyncMock()
+    agent._sandboxes_on = lambda field: owner
+    refusal = ClientResponseError(request_info=MagicMock(), history=(), status=422, message="Unprocessable")
+    refusal.response_content = b'{"detail": "The verifier image cannot run the check\'s runtime"}'
+    monkeypatch.setattr(sandbox_lending, "raise_for_status", AsyncMock(side_effect=refusal))
+    body = ImageToolsAgentRunRequest.model_validate(
+        {
+            "image_tools_base_agent_ref": {"type": "responses_api_agents", "name": "math_with_judge_simple_agent"},
+            "responses_create_params": {"input": [{"role": "user", "content": "What is 2 + 2?"}]},
+        }
+    )
+
+    # A refusal every retry would repeat fails the run with its status, which its caller does not retry.
+    with pytest.raises(HTTPException) as raised:
+        await agent.run(SimpleNamespace(cookies={}), body)
+    assert raised.value.status_code == 422 and "cannot run" in raised.value.detail
+    owner.stop.assert_awaited_once()
