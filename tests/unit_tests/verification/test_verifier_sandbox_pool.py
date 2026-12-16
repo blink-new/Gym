@@ -313,3 +313,37 @@ async def test_a_verifier_whose_stop_fails_keeps_its_place_until_a_retry_stops_i
         async with pool.checkout(owner, spec, max_uses=8, max_live=1) as second:
             # The replacement starts only once a retry has stopped the first.
             assert owner.keys == [second.key] and not failures
+
+
+async def test_a_verifier_whose_start_and_stop_fail_keeps_its_place_until_a_retry_stops_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(VerifierSandboxPool, "STOP_RETRY_SECONDS", 0.01)
+
+    class FailedStart(FakeSnapshotProvider):
+        uploads_to_fail, stops_to_fail = 1, 2
+
+        async def upload_file(self, handle: SandboxHandle, source_path: object, target_path: str) -> None:
+            if self.uploads_to_fail:
+                self.uploads_to_fail -= 1
+                raise RuntimeError("upload failed")
+
+        async def close(self, handle: SandboxHandle) -> None:
+            if self.stops_to_fail:
+                self.stops_to_fail -= 1
+                raise RuntimeError("provider unreachable")
+            await super().close(handle)
+
+    provider = FailedStart()
+    owner = OwnedSandboxes(provider, state_dir=None, server_name="grader")
+    pool = VerifierSandboxPool()
+    spec = SandboxSpec(image="grader", ttl_s=60, files={"/check.py": "print(1)"})
+    with pytest.raises(RuntimeError, match="upload failed"):
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1):
+            pytest.fail("lent a verifier whose start failed")
+    # The owner's rollback stop failed, so the sandbox still runs.
+    assert len(owner.keys) == 1
+    async with asyncio.timeout(5):
+        async with pool.checkout(owner, spec, max_uses=8, max_live=1) as second:
+            # The replacement starts only once a retry has stopped the first.
+            assert owner.keys == [second.key] and not provider.stops_to_fail

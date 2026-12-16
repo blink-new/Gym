@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from secrets import token_hex
 from time import monotonic
-from typing import Protocol
+from typing import Any, Protocol
 
 from nemo_gym.sandbox.api import AsyncSandbox
 from nemo_gym.sandbox.providers.base import SandboxSpec
@@ -57,7 +57,8 @@ class VerifierSandboxPool:
         self._idle: list[VerifierSandboxUse] = []
         self._live: list[_Kind] = []
         self._waiters: list[tuple[_Kind, asyncio.Future[None]]] = []
-        self._stop_retries: set[asyncio.Task[None]] = set()
+        # Stops that no checkout awaits: a cancelled caller's, a failed start's, and the retries of failed ones.
+        self._pending_stops: set[asyncio.Future[Any]] = set()
         self._closed = False
 
     def close(self) -> None:
@@ -68,8 +69,8 @@ class VerifierSandboxPool:
             if not waiter.done():
                 waiter.set_result(None)
         # The owner's shutdown sweep stops the sandboxes whose stops failed.
-        for retry in self._stop_retries:
-            retry.cancel()
+        for stop in self._pending_stops:
+            stop.cancel()
 
     @asynccontextmanager
     async def checkout(
@@ -130,7 +131,11 @@ class VerifierSandboxPool:
         try:
             sandbox = await owner.create(key, spec)
         except BaseException:
-            self._release(kind)
+            # A start that fails after the provider made the sandbox leaves it tracked if the owner's stop failed too.
+            # It keeps its place until a stop succeeds; a stop of a key without a sandbox frees the place at once.
+            self._keep(asyncio.ensure_future(_stop(owner, key))).add_done_callback(
+                lambda done: self._after_stop(owner, key, kind, done)
+            )
             raise
         return VerifierSandboxUse(key, sandbox, spec, expires_at, max_uses)
 
@@ -189,7 +194,7 @@ class VerifierSandboxPool:
         try:
             await asyncio.shield(stop)
         except BaseException:
-            stop.add_done_callback(lambda done: self._after_stop(owner, use.key, kind, done))
+            self._keep(stop).add_done_callback(lambda done: self._after_stop(owner, use.key, kind, done))
             raise
         # Settled here rather than in a callback, so a checkout that stopped an expired verifier takes the place before
         # a later one.
@@ -200,9 +205,13 @@ class VerifierSandboxPool:
         if self._closed or (not stop.cancelled() and stop.exception() is None and stop.result()):
             self._release(kind)
             return
-        retry = asyncio.ensure_future(self._stop_again(owner, key, kind))
-        self._stop_retries.add(retry)
-        retry.add_done_callback(self._stop_retries.discard)
+        self._keep(asyncio.ensure_future(self._stop_again(owner, key, kind)))
+
+    def _keep(self, stop: asyncio.Future[Any]) -> asyncio.Future[Any]:
+        """Hold a stop no checkout awaits until it ends, so it is not collected while it runs."""
+        self._pending_stops.add(stop)
+        stop.add_done_callback(self._pending_stops.discard)
+        return stop
 
     async def _stop_again(self, owner: _SandboxOwner, key: str, kind: _Kind) -> None:
         delay = self.STOP_RETRY_SECONDS
