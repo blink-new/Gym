@@ -24,7 +24,6 @@ from nemo_gym.config.global_config import GlobalConfigDictParser, GlobalConfigDi
 
 def resolve(path: str, monkeypatch: pytest.MonkeyPatch) -> DictConfig:
     monkeypatch.setenv("OPENSANDBOX_API_KEY", "test-only")
-    monkeypatch.setenv("OPENSANDBOX_ENFORCES_NETWORK_POLICY", "true")
     return GlobalConfigDictParser().parse(
         GlobalConfigDictParserConfig(
             initial_global_config_dict=OmegaConf.merge(

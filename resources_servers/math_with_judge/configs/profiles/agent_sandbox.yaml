@@ -2,11 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 config_paths:
 - nemo_gym/sandbox/providers/opensandbox/configs/opensandbox.yaml
-# Set this only on deployments that enforce the OpenSandbox allowlist at the packet level.
-sandbox:
-  opensandbox:
-    networking:
-      enforces_network_policy: ${oc.decode:${oc.env:OPENSANDBOX_ENFORCES_NETWORK_POLICY,false}}
 use_absolute_ip: true
 absolute_ip_server_types: [responses_api_models]
 head_server:
