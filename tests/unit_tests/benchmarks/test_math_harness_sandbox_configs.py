@@ -109,6 +109,8 @@ _SANDBOX_GRADED = (
     "math_tool_rewards",
     "code_gen",
 )
+# Recipes kept for reference whose READMEs say their grader refuses to start under the legacy_agent relay.
+_RELAYED_RECIPES = ("simple_strands_math", "nemo_fabric_deepagents_math")
 _SERVERS = {
     "single_agent_turn": (SingleAgentTurnEnvironmentServer, SingleAgentTurnEnvironmentServerConfig),
     "single_agent_turn_legacy": (SingleAgentTurnLegacyEnvironmentServer, SingleAgentTurnLegacyEnvironmentServerConfig),
@@ -195,3 +197,17 @@ def test_a_documented_start_command_loads_the_provider_its_sandboxes_need(
                 assert settings.sandbox_provider in config, (
                     f"{name} names undefined provider {settings.sandbox_provider}"
                 )
+    if any(f"--environment {recipe}" in command for recipe in _RELAYED_RECIPES):
+        return
+    # A legacy_agent relay lends no verifier sandbox, so a grader whose agent it relays refuses to start.
+    relayed = {
+        OmegaConf.select(block, "environment_servers.legacy_agent.agent_server.name")
+        for block in config.values()
+        if isinstance(block, DictConfig)
+    }
+    for name, block in config.items():
+        if not isinstance(block, DictConfig) or name not in relayed:
+            continue
+        for settings in block.get("responses_api_agents", {}).values():
+            graded = config[settings.resources_server.name].get("resources_servers", {})
+            assert not any(kind in _SANDBOX_GRADED for kind in graded), f"a legacy_agent relay serves {name}"

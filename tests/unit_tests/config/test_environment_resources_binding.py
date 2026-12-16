@@ -124,9 +124,19 @@ def test_resources_rename_ignores_non_resources_destination() -> None:
     assert resolved.environment.environment_servers.single_agent_turn.resources_server.name == "renamed_resources"
 
 
-def test_indic_math_environment_follows_its_resources_rename() -> None:
-    resolved = _parse(OmegaConf.create({"config_paths": ["benchmarks/indic/math_500/config.yaml"]}))
-    environment = resolved.math_with_judge_environment_server.environment_servers.single_agent_turn_legacy
+@pytest.mark.parametrize(
+    "config_paths",
+    [
+        ["benchmarks/indic/math_500/config.yaml"],
+        ["benchmarks/math-500/config.yaml", "benchmarks/indic/math_500/config.yaml"],
+    ],
+    ids=["alone", "with_english"],
+)
+def test_indic_math_environment_lends_its_own_grader(config_paths: list[str]) -> None:
+    resolved = _parse(OmegaConf.create({"config_paths": config_paths}))
+    environment = (
+        resolved.indic_math_500_math_with_judge_environment_server.environment_servers.single_agent_turn_legacy
+    )
 
     assert "math_with_judge" not in resolved
     assert environment.agent_server.name == "indic_math_500_math_with_judge_simple_agent"
