@@ -88,10 +88,12 @@ async def test_verifier_and_saved_result_keep_the_captured_response():
         received.append(body["response"])
         return _Response(body | {"reward": 1.0})
 
-    environment = SimpleNamespace(
+    class Environment(SimpleNamespace):
+        _verify_body = SingleAgentTurnEnvironmentServer._verify_body
+
+    environment = Environment(
         server_client=SimpleNamespace(post=AsyncMock(side_effect=verify)),
         config=SimpleNamespace(resources_server=SimpleNamespace(name="resources"), forward_agent_evidence=False),
-        _verify_body=SingleAgentTurnEnvironmentServer._verify_body,
         verifier_sandbox_access=AsyncMock(return_value=None),
     )
     result = await SingleAgentTurnEnvironmentServer._verify(
